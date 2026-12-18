@@ -36,12 +36,13 @@ internal static class Program
             $"{expected} auto={auto} got {result.Mode} {result.Confidence:P0} {result.Width}x{result.Height} {text[..Math.Min(60,text.Length)]}");
     }
 
-    static void Image()
+    static void Image(string folder)
     {
         var bars=new Signals(1.0003,.025);
         bars.Bars();
         var full=Decode(Mode.Auto,bars.Samples());
         PanelPreview.Render(full,bars.Samples());
+        CardChecks.Run(folder,full,Check);
         Check(full.Mode==Mode.Martin1 && full.Argb is { Length: 81920 } rgb &&
             (rgb[320*80+220]&0xffffff)>0xde0000 && (rgb[320*80+220]&65535)<0x2020 &&
             (rgb[320*250+300]&255)>220,"full Martin 1 VIS, color order and final row");
@@ -148,7 +149,7 @@ internal static class Program
         for(int i=0;i<block.Length;i++) block[i]=rand.NextSingle()-.5f;
         foreach(Quality q in Enum.GetValues<Quality>())
         {
-            var bank=new Bank(Mode.Auto,q,new Results(Mode.Auto));
+            var bank=new Bank(Mode.Auto,q,new Results(Mode.Auto),captureAudio:true);
             for(int i=0;i<100;i++) bank.Push(block);
             var watch=Stopwatch.StartNew();
             long before=GC.GetAllocatedBytesForCurrentThread();
@@ -166,7 +167,7 @@ internal static class Program
         string folder=Directory.CreateTempSubdirectory("superdecoder-").FullName;
         try
         {
-            Image();
+            Image(folder);
             Digital();
             Storage(folder);
             Inputs.Run(folder,Check);

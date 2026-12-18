@@ -94,6 +94,8 @@ internal sealed class DecoderPanel : UserControl
 
     // Save Card
     private readonly SectionCard _saveCard;
+    private readonly ThemedComboBox _formatCombo = new(), _templateCombo = new();
+    private readonly Label _formatLabel = CreateFieldLabel(), _templateLabel = CreateFieldLabel();
     private readonly TextBox _notesTextBox;
     private readonly Label _notesLabel;
     private readonly ActionButton _saveButton;
@@ -216,6 +218,8 @@ internal sealed class DecoderPanel : UserControl
 
         // 6. One-Click Save Card
         _saveCard = new SectionCard();
+        _formatCombo.SelectedIndexChanged += OnCardOptionsChanged;
+        _templateCombo.SelectedIndexChanged += OnCardOptionsChanged;
         _notesLabel = CreateFieldLabel();
         _notesTextBox = new TextBox
         {
@@ -230,6 +234,7 @@ internal sealed class DecoderPanel : UserControl
 
         _saveCard.Controls.AddRange(new Control[]
         {
+            _formatLabel, _formatCombo, _templateLabel, _templateCombo,
             _notesLabel, _notesTextBox, _saveButton, _openFolderButton
         });
 
@@ -932,6 +937,25 @@ internal sealed class DecoderPanel : UserControl
         }
     }
 
+    private void OnCardOptionsChanged(object? sender, EventArgs e)
+    {
+        if (_suppressEvents || _formatCombo.SelectedIndex < 0 || _templateCombo.SelectedIndex < 0) return;
+        _settings.Format = (CardFormat)_formatCombo.SelectedIndex;
+        _settings.Template = (CardTemplate)_templateCombo.SelectedIndex;
+        _settings.SaveOnUserEdit();
+        ConfigureNotes();
+    }
+
+    private void ConfigureNotes()
+    {
+        bool png = _settings.Format == CardFormat.Png;
+        _notesTextBox.Enabled = _notesLabel.Enabled = !png;
+        _notesTextBox.PlaceholderText = png
+            ? (_lang == UiLanguage.ZhHans ? "PNG 不包含备注" : "Notes excluded from PNG")
+            : UiStrings.NotesPlaceholder(_lang);
+        _toolTip.SetToolTip(_notesTextBox, _notesTextBox.PlaceholderText);
+    }
+
     private bool _saving;
     private async void OnSaveClicked(object? sender, EventArgs e)
     {
@@ -950,7 +974,9 @@ internal sealed class DecoderPanel : UserControl
             string notes = (_notesTextBox.Text ?? string.Empty).Trim();
             _saving = true;
             _saveButton.Enabled = false;
-            string savedPath = await Task.Run(() => _receiver.Save(snap, notes));
+            CardFormat format = _settings.Format;
+            CardTemplate template = _settings.Template;
+            string savedPath = await Task.Run(() => _receiver.Save(snap, notes, format, template));
             if (IsDisposed || Disposing) return;
 
             string shortName = string.IsNullOrWhiteSpace(savedPath)
@@ -1226,8 +1252,24 @@ internal sealed class DecoderPanel : UserControl
 
             // Save Card
             _saveCard.Title = UiStrings.SectionSave(_lang);
+            bool zh = _lang == UiLanguage.ZhHans;
+            _formatLabel.Text = zh ? "保存为" : "Save as";
+            _templateLabel.Text = zh ? "模板" : "Style";
+            _formatCombo.Items.Clear();
+            _formatCombo.Items.AddRange(zh
+                ? ["HTML 单文件", "HTML + WAV 文件夹", "PNG 图片"]
+                : ["HTML file", "HTML + WAV folder", "PNG image"]);
+            _formatCombo.SelectedIndex = (int)_settings.Format;
+            _templateCombo.Items.Clear();
+            _templateCombo.Items.AddRange(zh
+                ? ["简白", "夜航", "野外日志"]
+                : ["Studio", "Midnight", "Field log"]);
+            _templateCombo.SelectedIndex = (int)_settings.Template;
+            _toolTip.SetToolTip(_formatCombo, zh
+                ? "WAV 保留最近 5 分钟的解码音频。PNG 仅含基本信息和解码结果。"
+                : "WAV keeps up to 5 minutes of decoder audio. PNG includes reception details and output only.");
             _notesLabel.Text = _lang == UiLanguage.ZhHans ? "备注" : "Notes";
-            _notesTextBox.PlaceholderText = UiStrings.NotesPlaceholder(_lang);
+            ConfigureNotes();
             _saveButton.Text = UiStrings.BtnSave(_lang);
             _openFolderButton.Text = UiStrings.BtnOpenFolder(_lang);
 
@@ -1350,7 +1392,7 @@ internal sealed class DecoderPanel : UserControl
         _zoomOutputButton.Font = _fonts.SmallBold;
         _zoomOutputButton.ApplyTheme(_theme);
 
-        Label[] labels = { _modeLabel, _qualityLabel, _inputKindLabel, _sampleRateLabel, _notesLabel };
+        Label[] labels = { _modeLabel, _qualityLabel, _inputKindLabel, _sampleRateLabel, _notesLabel, _formatLabel, _templateLabel };
         foreach (Label lbl in labels)
         {
             lbl.Font = _fonts.Small;
@@ -1360,6 +1402,8 @@ internal sealed class DecoderPanel : UserControl
 
         _modeCombo.ApplyTheme(_theme, _fonts.Body);
         _qualityCombo.ApplyTheme(_theme, _fonts.Body);
+        _formatCombo.ApplyTheme(_theme, _fonts.Body);
+        _templateCombo.ApplyTheme(_theme, _fonts.Body);
         _inputKindCombo.ApplyTheme(_theme, _fonts.Body);
 
         _sampleRateCombo.Font = _fonts.Mono;
@@ -1519,6 +1563,13 @@ internal sealed class DecoderPanel : UserControl
             // 6. One-Click Save Card
             _saveCard.SuspendLayout();
             int sy = _saveCard.HeaderHeight + S(2, scale);
+            int optionH = _formatCombo.PreferredHeight;
+            _formatLabel.SetBounds(cardPad, sy, labelColW, optionH);
+            _formatCombo.SetBounds(cardPad + labelColW + colGap, sy, fieldInputW, optionH);
+            sy += optionH + rowGap;
+            _templateLabel.SetBounds(cardPad, sy, labelColW, optionH);
+            _templateCombo.SetBounds(cardPad + labelColW + colGap, sy, fieldInputW, optionH);
+            sy += optionH + rowGap;
             int notesH = _notesTextBox.PreferredHeight;
             _notesLabel.SetBounds(cardPad, sy, labelColW, notesH);
             _notesTextBox.SetBounds(cardPad + labelColW + colGap, sy, fieldInputW, notesH);

@@ -37,6 +37,10 @@ internal sealed class Results : ISink
     // Sample time also works for recordings played far faster than real time.
     internal void Advance(int count) => _sampleTime += count;
 
+    // Called only by the decoder worker, after all candidates processed the block.
+    internal bool ResultIdle => _activeMode != Mode.Auto &&
+        HasOutputLocked((int)_activeMode) && _sampleTime - _lastOutput[(int)_activeMode] >= 2 * AudioHistory.Rate;
+
     private readonly char[][] _textRing = new char[ModeCount][];
     private readonly int[] _textStart = new int[ModeCount];
     private readonly int[] _textLength = new int[ModeCount];

@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
@@ -9,10 +8,10 @@ using System.Text;
 namespace SuperDecoder;
 
 /// <summary>
-/// Generates self-contained, offline, bilingual (zh-CN / en) HTML radio reception cards.
+/// Exports radio reception cards from a stable snapshot on the save worker.
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal static class Cards
+internal static partial class Cards
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -269,20 +268,12 @@ internal static class Cards
         }
         """;
 
-    /// <summary>
-    /// Saves a reception snapshot and operator notes as a self-contained bilingual HTML card without overwriting existing files.
-    /// </summary>
-    /// <param name="directory">Target directory where the card file will be created.</param>
-    /// <param name="snapshot">Decoded receiver snapshot to serialize.</param>
-    /// <param name="notes">Optional user notes to include on the card.</param>
-    /// <returns>The absolute path of the newly written HTML reception card.</returns>
-    public static string Save(string directory, Snapshot snapshot, string notes)
+    public static string Save(string directory, Snapshot snapshot, string notes,
+        CardFormat format = CardFormat.Html, CardTemplate template = CardTemplate.Studio)
     {
-        if (string.IsNullOrWhiteSpace(directory))
-        {
-            throw new ArgumentException("Card output directory cannot be null or whitespace.", nameof(directory));
-        }
-
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        if (!Enum.IsDefined(format) || !Enum.IsDefined(template))
+            throw new ArgumentException("Unsupported card settings.");
         ArgumentNullException.ThrowIfNull(snapshot);
 
         if (snapshot.Mode is Mode.Auto or Mode.LiveDigitalTv || !Enum.IsDefined(snapshot.Mode))
@@ -302,50 +293,78 @@ internal static class Cards
             throw new InvalidOperationException("Snapshot image dimensions or ARGB pixel buffer length are invalid.");
         }
 
-        string fullDirectory = Path.GetFullPath(directory);
-        Directory.CreateDirectory(fullDirectory);
+        if (format == CardFormat.HtmlWithAudio && snapshot.Audio is not { Samples: > 0 })
+            throw new InvalidOperationException("没有可保存的音频 / No audio available for this result.");
 
-        DateTimeOffset utcNow = DateTimeOffset.UtcNow;
-        string? pngBase64 = hasImage
-            ? EncodePngBase64(snapshot.Argb!, snapshot.Width, snapshot.Height)
-            : null;
+        string root = Path.GetFullPath(directory);
+        Directory.CreateDirectory(root);
+        var now = DateTimeOffset.UtcNow;
+        string stamp = now.ToString("yyyyMMdd-HHmmssfff'Z'", CultureInfo.InvariantCulture);
+        string freq = snapshot.Frequency > 0 ? $"-{snapshot.Frequency}Hz" : "";
+        string stem = $"card-{stamp}-{snapshot.Mode}{freq}-{Guid.NewGuid().ToString("N")[..8]}";
+        string stage = Path.Combine(root, "." + stem + ".tmp");
+        bool bundle = format == CardFormat.HtmlWithAudio;
+        string target = Path.Combine(root, stem + (bundle ? "" : format == CardFormat.Png ? ".png" : ".html"));
 
-        string html = BuildHtml(snapshot, notes ?? string.Empty, utcNow, pngBase64);
-        return WriteAtomicallyNoOverwrite(fullDirectory, snapshot, utcNow, html);
-    }
-
-    /// <summary>
-    /// Encodes a row-major ARGB buffer into a Base64 PNG string using <see cref="Bitmap.LockBits(Rectangle, ImageLockMode, PixelFormat)"/>.
-    /// </summary>
-    private static string EncodePngBase64(int[] argb, int width, int height)
-    {
-        using var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-        var rect = new Rectangle(0, 0, width, height);
-        BitmapData bitmapData = bitmap.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-        int[] rowBuffer = ArrayPool<int>.Shared.Rent(width);
+        // A directory rename publishes the player and its WAV together. Never overwrite older cards.
         try
         {
-            nint scan0 = bitmapData.Scan0;
-            int stride = bitmapData.Stride;
-
-            for (int y = 0; y < height; y++)
+            if (format == CardFormat.Png)
             {
-                ReadOnlySpan<int> sourceRow = argb.AsSpan(y * width, width);
-                for (int x = 0; x < width; x++)
-                {
-                    // Ensure full opacity as specified by ISink opaque ARGB line semantics.
-                    rowBuffer[x] = sourceRow[x] | unchecked((int)0xFF000000);
-                }
-
-                Marshal.Copy(rowBuffer, 0, scan0 + (nint)y * stride, width);
+                using var card = RenderPng(snapshot, now, template);
+                using var output = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                card.Save(output, ImageFormat.Png);
             }
+            else
+            {
+                if (bundle)
+                {
+                    Directory.CreateDirectory(stage);
+                    snapshot.Audio!.WriteWave(Path.Combine(stage, "audio.wav"));
+                }
+                string? png = hasImage ? EncodePngBase64(snapshot) : null;
+                string html = BuildHtml(snapshot, notes ?? "", now, png, template, bundle);
+                using var output = new FileStream(bundle ? Path.Combine(stage, "index.html") : stage,
+                    FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                using var writer = new StreamWriter(output, Utf8NoBom);
+                writer.Write(html);
+            }
+            if (bundle) Directory.Move(stage, target);
+            else File.Move(stage, target);
+            return target;
         }
         finally
         {
-            ArrayPool<int>.Shared.Return(rowBuffer);
-            bitmap.UnlockBits(bitmapData);
+            if (bundle && Directory.Exists(stage))
+            {
+                File.Delete(Path.Combine(stage, "index.html"));
+                File.Delete(Path.Combine(stage, "audio.wav"));
+                Directory.Delete(stage);
+            }
+            else if (File.Exists(stage)) File.Delete(stage);
         }
+    }
 
+    private static Bitmap DecodedImage(Snapshot snapshot)
+    {
+        var bitmap = new Bitmap(snapshot.Width, snapshot.Height, PixelFormat.Format32bppArgb);
+        try
+        {
+            var rect = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
+            BitmapData data = bitmap.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                Marshal.Copy(snapshot.Argb!, 0, data.Scan0, snapshot.Width * snapshot.Height);
+            }
+            finally { bitmap.UnlockBits(data); }
+            return bitmap;
+        }
+        catch { bitmap.Dispose(); throw; }
+    }
+
+    private static string EncodePngBase64(Snapshot snapshot)
+    {
+        using var bitmap = DecodedImage(snapshot);
         using var pngStream = new MemoryStream();
         bitmap.Save(pngStream, ImageFormat.Png);
 
@@ -354,81 +373,7 @@ internal static class Cards
             : Convert.ToBase64String(pngStream.ToArray());
     }
 
-    /// <summary>
-    /// Stages the card to a unique temporary file in the destination directory and atomically renames without overwriting.
-    /// </summary>
-    private static string WriteAtomicallyNoOverwrite(string fullDirectory, Snapshot snapshot, DateTimeOffset utcNow, string html)
-    {
-        string timestamp = utcNow.ToString("yyyyMMdd-HHmmssfff'Z'", CultureInfo.InvariantCulture);
-        string freqToken = snapshot.Frequency > 0
-            ? $"-{snapshot.Frequency.ToString(CultureInfo.InvariantCulture)}Hz"
-            : string.Empty;
-        string baseStem = $"card-{timestamp}-{snapshot.Mode}{freqToken}";
-
-        string tempPath = Path.Combine(fullDirectory, $".{baseStem}-{Guid.NewGuid():N}.tmp");
-        bool published = false;
-        try
-        {
-            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 32768))
-            {
-                using (var writer = new StreamWriter(stream, Utf8NoBom, bufferSize: 32768, leaveOpen: true))
-                {
-                    writer.Write(html);
-                    writer.Flush();
-                }
-
-                stream.Flush(flushToDisk: true);
-            }
-
-            for (int attempt = 0; attempt < 10_000; attempt++)
-            {
-                string suffix = attempt switch
-                {
-                    0 => string.Empty,
-                    < 64 => $"-{(attempt + 1).ToString(CultureInfo.InvariantCulture)}",
-                    _ => $"-{Guid.NewGuid().ToString("N")[..8]}"
-                };
-
-                string targetPath = Path.Combine(fullDirectory, $"{baseStem}{suffix}.html");
-                if (File.Exists(targetPath))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    File.Move(tempPath, targetPath, overwrite: false);
-                    published = true;
-                    return Path.GetFullPath(targetPath);
-                }
-                catch (IOException) when (File.Exists(targetPath))
-                {
-                    // Another writer claimed this filename concurrently; retry with the next candidate.
-                }
-            }
-
-            throw new IOException("Unable to create a unique reception card filename without overwriting existing files.");
-        }
-        finally
-        {
-            if (!published)
-            {
-                try
-                {
-                    if (File.Exists(tempPath))
-                    {
-                        File.Delete(tempPath);
-                    }
-                }
-                catch
-                {
-                    // Suppress cleanup errors so the primary failure exception is not masked.
-                }
-            }
-        }
-    }
-
-    private static string BuildHtml(Snapshot snapshot, string notes, DateTimeOffset utcNow, string? pngBase64)
+    private static string BuildHtml(Snapshot snapshot, string notes, DateTimeOffset utcNow, string? pngBase64, CardTemplate template, bool bundle)
     {
         ModeDescriptor modeInfo = DescribeMode(snapshot.Mode);
         string modeCode = snapshot.Mode.ToString();
@@ -446,7 +391,7 @@ internal static class Cards
         sb.AppendLine("<html lang=\"zh-CN\">");
         sb.AppendLine("<head>");
         sb.AppendLine("  <meta charset=\"utf-8\">");
-        sb.AppendLine("  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; object-src 'none'; media-src 'none'; base-uri 'none'; form-action 'none'\">");
+        sb.AppendLine("  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; object-src 'none'; media-src 'self' file:; base-uri 'none'; form-action 'none'\">");
         sb.AppendLine("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
         sb.Append("  <title>无线电接收卡片 / Radio Reception Card — ");
         AppendHtmlEscaped(sb, modeInfo.DisplayName);
@@ -455,6 +400,7 @@ internal static class Cards
         sb.AppendLine("</title>");
         sb.AppendLine("  <style>");
         sb.AppendLine(CardStylesheet);
+        sb.AppendLine(TemplateCss(template));
         sb.AppendLine("  </style>");
         sb.AppendLine("</head>");
         sb.AppendLine("<body>");
@@ -511,6 +457,18 @@ internal static class Cards
 
         sb.AppendLine("        </dl>");
         sb.AppendLine("      </section>");
+
+        if (bundle)
+        {
+            var clip = snapshot.Audio!;
+            sb.AppendLine("""      <section class="panel" aria-label="接收音频 / Received audio">""");
+            sb.AppendLine("""        <div class="panel-header"><h2 class="panel-title">接收音频 / Received audio</h2></div>""");
+            sb.AppendLine("""        <audio controls preload="metadata" src="audio.wav" style="width:100%"></audio>""");
+            sb.Append("""        <a href="audio.wav" download>WAV · 12 kHz · 16 bit · Mono</a> · """);
+            sb.Append((clip.Samples / (double)AudioHistory.Rate).ToString("0.##", CultureInfo.InvariantCulture));
+            sb.AppendLine(clip.Truncated ? " s · 最近 5 分钟 / Last 5 minutes" : " s");
+            sb.AppendLine("      </section>");
+        }
 
         // Optional Embedded PNG Image Section
         if (pngBase64 is not null)
@@ -576,7 +534,8 @@ internal static class Cards
 
         // Footer
         sb.AppendLine("    <footer class=\"card-footer\">");
-        sb.AppendLine("      <span>离线自包含接收卡片 · Self-Contained Offline Reception Card</span>");
+        sb.AppendLine(bundle ? "<span>接收卡片与录音 / Reception card and recording</span>" :
+            "<span>离线接收卡片 / Offline reception card</span>");
         sb.Append("      <span class=\"mono\">");
         AppendHtmlEscaped(sb, utcDisplay);
         sb.AppendLine("</span>");

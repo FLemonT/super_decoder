@@ -99,7 +99,7 @@ internal sealed class Receiver : IReceiver, IDisposable
                         active = s;
                         if (s.Path != null && !s.Cancel.IsCancellationRequested)
                         {
-                            s.Bank = new(s.Mode, s.Quality, s.Results);
+                            s.Bank = new(s.Mode, s.Quality, s.Results, captureAudio: true);
                             AudioFile.Decode(s.Path, s.Kind, s.Rate, s.Bank, p => Volatile.Write(ref s.Progress, p), s.Cancel.Token);
                             Volatile.Write(ref s.Progress, 1);
                             s.Finished = true;
@@ -116,7 +116,7 @@ internal sealed class Receiver : IReceiver, IDisposable
                             rate = slot.Rate;
                             epoch = slot.Gap;
                             if (converter != null) s.Results = new(s.Mode);
-                            s.Bank = new(s.Mode, s.Quality, s.Results);
+                            s.Bank = new(s.Mode, s.Quality, s.Results, captureAudio: true);
                             converter = new AudioConverter(rate, s.Bank);
                             raw = s.Detector == "RAW" ? new RawDemodulator(rate) : null;
                         }
@@ -166,7 +166,8 @@ internal sealed class Receiver : IReceiver, IDisposable
     public void Import(string path, InputKind kind, int sampleRate) =>
         Switch(new(mode, quality, 0, kind.ToString(), path, kind, sampleRate));
     public void CancelImport() { if (current.Path != null) Pause(); }
-    public string Save(Snapshot snapshot, string notes) => Cards.Save(CardDirectory, snapshot, notes);
+    public string Save(Snapshot snapshot, string notes, CardFormat format, CardTemplate template) =>
+        Cards.Save(CardDirectory, snapshot, notes, format, template);
 
     public Snapshot Read()
     {
@@ -182,9 +183,10 @@ internal sealed class Receiver : IReceiver, IDisposable
         }
         var bank = s.Bank;
         bool running = !s.Cancel.IsCancellationRequested && !s.Finished;
-        return s.Results.Read(s.Frequency, s.Detector, s.Path == null ? "SDR#" : Path.GetFileName(s.Path),
+        var snapshot = (bank?.Results ?? s.Results).Read(s.Frequency, s.Detector, s.Path == null ? "SDR#" : Path.GetFileName(s.Path),
             Interlocked.Read(ref s.Drops), bank?.Level ?? 0, Volatile.Read(ref s.Progress), s.Error,
             s.Path != null && running, s.Path == null && running, bank?.Wave() ?? []);
+        return snapshot.CanSave ? snapshot with { Audio = bank?.History?.Capture() } : snapshot;
     }
 
     public void Dispose()

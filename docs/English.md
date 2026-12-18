@@ -6,7 +6,7 @@
 
 ## Install
 
-1. Close SDR#. Extract the [source ZIP](https://github.com/FLemonT/super_decoder/archive/refs/heads/main.zip) or the standalone Windows package. Keep the installer files together.
+1. Close SDR#. Extract the [latest Windows installer](https://github.com/FLemonT/super_decoder/releases/latest/download/SuperDecoder-Windows-AnyCPU.zip). Keep all four files together.
 2. Run **Install.cmd** in the installer directory. Select the SDR# executable you normally use. The script checks the PE architecture and DLL checksum, reads the configured Plugins folder and places one AnyCPU library there. An upgrade retains the previous DLL as a .bak.
 3. Start SDR#, open **Super Decoder** from the plugin menu and start receiving. Select English with the language button if needed. The receiver taps the host audio stream directly. No virtual cable is required.
 
@@ -33,7 +33,16 @@ Start with Balanced. Eco reduces image processing and Detail adds reconstruction
 
 WAV accepts mono or stereo PCM 8, 16, 24, 32 and float32. Raw mono accepts signed PCM16 and float32. Audio rates range from 8 to 384 kHz. For headerless data choose the actual layout and sample rate. Auto determines the protocol after conversion. Interleaved I then Q input accepts unsigned IQ8, signed IQ16 or float32 for FM, and signed IQ16 for USB or LSB, up to 2.4 MS/s. Multi-byte formats are little-endian. Use channel-centered recordings. Live SDR# RAW uses a heuristic to choose between narrow FM and a real projection of IQ. Wideband channel discovery is outside this implementation.
 
-Enter optional notes and press **Save Card**. The standalone HTML includes frequency where known, detector, mode, UTC save time, notes and text or an embedded PNG. Cards stay in `%LOCALAPPDATA%\SuperDecoder\Cards`. The application rejects empty results and live digital TV at both UI and storage layers. Digital television demodulation is not implemented.
+Choose **Save as** and **Style**, then press **Save Card**. The panel remembers your selections. Cards stay in `%LOCALAPPDATA%\SuperDecoder\Cards`. Empty results and live digital TV are blocked at both UI and storage layers. Digital television demodulation is not implemented.
+
+| Studio | Midnight | Field log |
+| --- | --- | --- |
+| ![Studio SSTV](cards/studio.png) | ![Midnight SSTV](cards/midnight.png) | ![Field SSTV](cards/field.png) |
+| ![Studio RTTY](cards/studio-text.png) | ![Midnight RTTY](cards/midnight-text.png) | ![Field RTTY](cards/field-text.png) |
+
+- **HTML file** keeps frequency where known, detector, mode, UTC save time, notes and decoded text or an embedded PNG.
+- **HTML + WAV folder** includes an offline player in `index.html` alongside `audio.wav`. Keep both files together. The audio is the latest five minutes or less of the mono 12 kHz, 16-bit PCM decoder input. After about two seconds without new output, the clip is held until another result arrives. It can include other sounds from the same session. Listen before sharing.
+- **PNG image** contains frequency, detector, decoded mode, time and the result. Notes and audio are excluded. Use HTML if a long message exceeds the single-image limit.
 
 ## Build
 

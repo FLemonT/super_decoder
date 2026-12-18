@@ -13,6 +13,8 @@ internal sealed class UiSettings
     public InputKind InputKind { get; set; } = InputKind.Wav;
     public int SampleRate { get; set; } = 48000;
     public string? LastImportDirectory { get; set; }
+    public CardFormat Format { get; set; }
+    public CardTemplate Template { get; set; }
 
     private static string GetSettingsFilePath()
     {
@@ -43,6 +45,13 @@ internal sealed class UiSettings
             {
                 return settings;
             }
+
+            if (root.TryGetProperty("cardFormat", out var format) && format.ValueKind == JsonValueKind.String &&
+                Enum.TryParse<CardFormat>(format.GetString(), out var f) && Enum.IsDefined(f))
+                settings.Format = f;
+            if (root.TryGetProperty("cardTemplate", out var template) && template.ValueKind == JsonValueKind.String &&
+                Enum.TryParse<CardTemplate>(template.GetString(), out var t) && Enum.IsDefined(t))
+                settings.Template = t;
 
             if (root.TryGetProperty("language", out JsonElement langEl) && langEl.ValueKind == JsonValueKind.String)
             {
@@ -122,6 +131,8 @@ internal sealed class UiSettings
                 }
 
                 writer.WriteString("inputKind", InputKind.ToString());
+                writer.WriteString("cardFormat", Format.ToString());
+                writer.WriteString("cardTemplate", Template.ToString());
                 writer.WriteNumber("sampleRate", SampleRate);
 
                 if (!string.IsNullOrWhiteSpace(LastImportDirectory))

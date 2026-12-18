@@ -39,6 +39,10 @@ internal sealed class Inputs : IDecoder
         WaitForFile(rx,check);
         var result=rx.Read();
         check(result.Text.Contains("HELLO") && result.Frequency==0,"raw file auto detection " + result.Mode);
+        var bundle=Cards.Save(folder,result,"round-trip",CardFormat.HtmlWithAudio,CardTemplate.Field);
+        rx.Import(Path.Combine(bundle,"audio.wav"),InputKind.Wav,0);
+        WaitForFile(rx,check);
+        check(rx.Read().Text==result.Text && rx.Read().Mode==result.Mode,"saved WAV decodes back to same ITA2 message");
         using(var writer=new BinaryWriter(File.Create(file)))
         {
             writer.Write("RIFF"u8); writer.Write(36+4*samples.Length); writer.Write("WAVEfmt "u8);
@@ -70,8 +74,10 @@ internal sealed class Inputs : IDecoder
         }
         bool live=SpinWait.SpinUntil(()=>rx.Read().Text.Contains("HELLO"),3000);
         check(live && rx.Read().Frequency==hz && rx.Read().Drops==0 && stereo.SequenceEqual(original),"SDR# hook, unmodified buffers and no drops");
+        var before=rx.Read();
         hz+=100;
-        check(rx.Read().Text=="" && rx.Read().Frequency==hz,"retune clears old result");
+        check(rx.Read().Text=="" && rx.Read().Frequency==hz && rx.Read().Audio==null &&
+            before.Audio is {Samples: >0},"retune clears live audio and result, old snapshot stays usable");
         rx.Pause();
 
         using var control=new DecoderPanel(rx);
@@ -88,7 +94,7 @@ internal sealed class Inputs : IDecoder
             if (preview!=null) view.Save(preview+size.Width+".png",System.Drawing.Imaging.ImageFormat.Png);
             var viewport=(Panel)control.Controls[0];
             var boxes=Descendants(control).OfType<ComboBox>().Where(c=>c.DropDownStyle==ComboBoxStyle.DropDownList).ToArray();
-            check(boxes.Length==3 && boxes.All(c=>c.SelectedIndex>=0 && c.Text.Length>0),
+            check(boxes.Length==5 && boxes.All(c=>c.SelectedIndex>=0 && c.Text.Length>0),
                 $"panel selectors {size.Width} " + string.Join(" / ",boxes.Select(c=>c.Text)));
             check(!viewport.HorizontalScroll.Visible,$"panel {size.Width}, client {viewport.ClientSize.Width}, content {viewport.Controls[0].Width}");
         }

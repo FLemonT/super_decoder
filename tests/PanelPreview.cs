@@ -10,7 +10,7 @@ internal sealed class PanelPreview(Snapshot reception) : IReceiver
     public void Reset() { }
     public void Import(string path,InputKind kind,int sampleRate) => throw new NotSupportedException();
     public void CancelImport() { }
-    public string Save(Snapshot snapshot,string notes) => throw new NotSupportedException();
+    public string Save(Snapshot snapshot,string notes,CardFormat format,CardTemplate template) => throw new NotSupportedException();
     public string CardDirectory => string.Empty;
 
     public static void Render(Snapshot reception,float[] samples)
@@ -26,7 +26,7 @@ internal sealed class PanelPreview(Snapshot reception) : IReceiver
                 control.BackColor=Color.FromArgb(25,31,40);
                 control.ForeColor=Color.WhiteSmoke;
             }
-            control.Size=new Size(356,830);
+            control.Size=new Size(356,896);
             control.CreateControl();
             Application.DoEvents();
             using var view=new Bitmap(control.Width,control.Height);

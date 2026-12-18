@@ -4,15 +4,17 @@ namespace SuperDecoder;
 internal sealed class Bank : IDecoder
 {
     private readonly IDecoder[] decoders;
-    private readonly Results? results;
+    internal Results? Results { get; }
+    internal AudioHistory? History { get; }
     private readonly float[] scope = new float[256];
     private int version;
     public double Level { get; private set; }
 
-    public Bank(Mode mode, Quality quality, ISink sink)
+    public Bank(Mode mode, Quality quality, ISink sink, bool captureAudio = false)
     {
         bool auto = mode == Mode.Auto;
-        results = auto ? sink as Results : null;
+        Results = sink as Results;
+        History = captureAudio ? new AudioHistory() : null;
         List<IDecoder> selected = [];
         if (auto || mode is >= Mode.Martin1 and <= Mode.PD290) selected.Add(new SstvDecoder(mode, quality, sink));
         if (auto || mode is >= Mode.Fax60 and <= Mode.Fax240) selected.Add(new FaxDecoder(mode, quality, sink));
@@ -28,7 +30,8 @@ internal sealed class Bank : IDecoder
     public void Push(ReadOnlySpan<float> samples)
     {
         if (samples.IsEmpty) return;
-        results?.Advance(samples.Length);
+        History?.Append(samples);
+        Results?.Advance(samples.Length);
         var tail = samples[^Math.Min(samples.Length, scope.Length)..];
         Interlocked.Increment(ref version);
         scope.AsSpan(tail.Length).CopyTo(scope);
@@ -38,6 +41,7 @@ internal sealed class Bank : IDecoder
         Level = Math.Sqrt(sum / scope.Length);
         Volatile.Write(ref version, version + 1);
         foreach (var decoder in decoders) decoder.Push(samples);
+        History?.SetIdle(Results?.ResultIdle == true);
     }
 
     public float[] Wave()
@@ -55,5 +59,6 @@ internal sealed class Bank : IDecoder
     public void Flush()
     {
         foreach (var decoder in decoders) decoder.Flush();
+        History?.SetIdle(Results?.ResultIdle == true);
     }
 }

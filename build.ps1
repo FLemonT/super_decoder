@@ -13,5 +13,8 @@ try {
     Copy-Item src\bin\Release\net8.0-windows\SDRSharp.SuperDecoder.dll $destination
     (Get-FileHash $destination).Hash | Set-Content "$destination.sha256" -Encoding ASCII
     New-Item -ItemType Directory -Force artifacts | Out-Null
-    Compress-Archive -Path installer\* -DestinationPath artifacts\SuperDecoder-Windows-AnyCPU.zip -Force
+    $package = 'artifacts\SuperDecoder-Windows-AnyCPU.zip'
+    Compress-Archive -LiteralPath @('installer\Install.cmd','installer\Install.ps1',$destination,"$destination.sha256") -DestinationPath $package -Force
+    "$((Get-FileHash $package).Hash.ToLowerInvariant())  $(Split-Path $package -Leaf)" |
+        Set-Content "$package.sha256" -Encoding ASCII
 } finally { Pop-Location }

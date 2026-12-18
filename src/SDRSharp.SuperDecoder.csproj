@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>1.1.0</Version>
+  </PropertyGroup>
   <ItemGroup Condition="'$(UseVDK)'!='true'">
     <ProjectReference Include="../compat/Common/SDRSharp.Common.csproj" Private="false"/>
     <ProjectReference Include="../compat/Radio/SDRSharp.Radio.csproj" Private="false"/>
