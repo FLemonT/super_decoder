@@ -466,7 +466,18 @@ internal static partial class Cards
             sb.AppendLine("""        <audio controls preload="metadata" src="audio.wav" style="width:100%"></audio>""");
             sb.Append("""        <a href="audio.wav" download>WAV · 12 kHz · 16 bit · Mono</a> · """);
             sb.Append((clip.Samples / (double)AudioHistory.Rate).ToString("0.##", CultureInfo.InvariantCulture));
-            sb.AppendLine(clip.Truncated ? " s · 最近 5 分钟 / Last 5 minutes" : " s");
+            if (clip.Truncated)
+            {
+                string limit = clip.MaxSeconds == AudioHistory.Seconds
+                    ? "最近 5 分钟 / Last 5 minutes"
+                    : string.Create(CultureInfo.InvariantCulture, $"最近 {clip.MaxSeconds} 秒 / Last {clip.MaxSeconds} seconds");
+                sb.Append(" s · ").Append(limit);
+            }
+            else
+            {
+                sb.Append(" s");
+            }
+            sb.AppendLine();
             sb.AppendLine("      </section>");
         }
 

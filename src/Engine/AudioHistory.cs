@@ -6,12 +6,24 @@ internal sealed class AudioHistory
 {
     internal const int Rate = 12000;
     internal const int Seconds = 300;
-    private readonly short[][] pages = new short[Seconds + 1][];
+    internal const int MinSeconds = 10;
+    internal const int MaxAllowedSeconds = 900;
+
+    private readonly int maxSeconds;
+    private readonly short[][] pages;
     private readonly object gate = new();
     private int current = -1, used = Rate;
     private long count;
     private short[][]? ordered;
     private AudioClip? held;
+
+    public AudioHistory(int seconds = Seconds)
+    {
+        maxSeconds = Math.Clamp(seconds, MinSeconds, MaxAllowedSeconds);
+        pages = new short[maxSeconds + 1][];
+    }
+
+    internal int MaxSeconds => maxSeconds;
 
     // Preserve a result through a long silence or a file with a long unrelated tail.
     // The writer keeps collecting a rolling history in case a new signal arrives.
@@ -59,14 +71,14 @@ internal sealed class AudioHistory
                 for (int j = 0; j < length; j++)
                     ordered[j] = pages[(current + 1 - length + j + pages.Length) % pages.Length];
             }
-            int samples = (int)Math.Min(count, Rate * Seconds);
+            int samples = (int)Math.Min(count, Rate * maxSeconds);
             int skip = (ordered.Length - 1) * Rate + used - samples;
-            return new AudioClip(ordered, skip, samples, count > samples);
+            return new AudioClip(ordered, skip, samples, count > samples, maxSeconds);
         }
     }
 }
 
-internal sealed record AudioClip(short[][] Pages, int Skip, int Samples, bool Truncated)
+internal sealed record AudioClip(short[][] Pages, int Skip, int Samples, bool Truncated, int MaxSeconds = AudioHistory.Seconds)
 {
     public void WriteWave(string path)
     {

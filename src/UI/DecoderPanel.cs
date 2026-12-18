@@ -25,11 +25,12 @@ internal sealed class DecoderPanel : UserControl
     };
 
     private readonly IReceiver _receiver;
+    private readonly bool _isStandalone;
     private readonly UiSettings _settings;
     private readonly System.Windows.Forms.Timer _pollTimer;
     private readonly ToolTip _toolTip;
 
-    private UiFontSet _fonts;
+    private readonly UiFontSet _fonts;
     private UiTheme _theme;
     private UiLanguage _lang;
     private Snapshot _latestSnapshot;
@@ -57,8 +58,10 @@ internal sealed class DecoderPanel : UserControl
     private string? _copyFeedbackText;
     private long _copyFeedbackUntilTick;
     private string _lastScopeTooltip = string.Empty;
+    private string _lastSaveButtonTooltip = string.Empty;
     private bool _lastShowImage = true;
     private bool _lastShowText;
+    private bool _offlineActive;
 
     private ZoomPopupForm? _zoomPopup;
 
@@ -77,6 +80,7 @@ internal sealed class DecoderPanel : UserControl
 
     // Receiver Controls Card
     private readonly SectionCard _receiverCard;
+    private readonly Label _offlineLabel;
     private readonly ActionButton _startButton;
     private readonly ActionButton _pauseButton;
     private readonly ActionButton _resetButton;
@@ -100,6 +104,7 @@ internal sealed class DecoderPanel : UserControl
     private readonly Label _notesLabel;
     private readonly ActionButton _saveButton;
     private readonly ActionButton _openFolderButton;
+    private readonly ActionButton _archiveButton;
 
     // Import Card
     private readonly SectionCard _importCard;
@@ -114,6 +119,7 @@ internal sealed class DecoderPanel : UserControl
     {
         ArgumentNullException.ThrowIfNull(receiver);
         _receiver = receiver;
+        _isStandalone = receiver is StudioSession;
 
         // Read existing preferences if present (never writes on startup).
         _settings = UiSettings.LoadOrDefault();
@@ -127,6 +133,8 @@ internal sealed class DecoderPanel : UserControl
         _theme = UiTheme.FromHost(BackColor, ForeColor);
         _latestSnapshot = SignalScopeControl.CreateEmptySnapshot();
         _toolTip = new ToolTip { InitialDelay = 350, ReshowDelay = 150, AutoPopDelay = 12000 };
+        _pollTimer = new System.Windows.Forms.Timer { Interval = PollIntervalMs };
+        _pollTimer.Tick += OnPollTimerTick;
 
         SuspendLayout();
 
@@ -165,6 +173,14 @@ internal sealed class DecoderPanel : UserControl
 
         // 4. Receiver & Mode Card
         _receiverCard = new SectionCard();
+        _offlineLabel = new Label
+        {
+            AutoSize = false,
+            AutoEllipsis = false,
+            UseMnemonic = false,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Visible = false
+        };
         _startButton = new ActionButton { Kind = ButtonKind.Default };
         _startButton.Click += (_, _) => ExecuteReceiverAction(_receiver.Start);
 
@@ -184,13 +200,14 @@ internal sealed class DecoderPanel : UserControl
 
         _receiverCard.Controls.AddRange(new Control[]
         {
+            _offlineLabel,
             _startButton, _pauseButton, _resetButton,
             _modeLabel, _modeCombo,
             _qualityLabel, _qualityCombo
         });
 
-        // 5. Decoded Output Card
-        _outputCard = new SectionCard();
+        // 5. Decoded Output Card (omitted in standalone StudioSession where LiveViewerControl renders output)
+        _outputCard = new SectionCard { Visible = !_isStandalone };
         _copyOutputButton = new ActionButton { Kind = ButtonKind.Subtle };
         _copyOutputButton.Click += OnCopyOutputClicked;
 
@@ -232,10 +249,17 @@ internal sealed class DecoderPanel : UserControl
         _openFolderButton = new ActionButton { Kind = ButtonKind.Default };
         _openFolderButton.Click += OnOpenFolderClicked;
 
+        _archiveButton = new ActionButton
+        {
+            Kind = ButtonKind.Default,
+            AccessibleRole = AccessibleRole.PushButton
+        };
+        _archiveButton.Click += OnArchiveClicked;
+
         _saveCard.Controls.AddRange(new Control[]
         {
             _formatLabel, _formatCombo, _templateLabel, _templateCombo,
-            _notesLabel, _notesTextBox, _saveButton, _openFolderButton
+            _notesLabel, _notesTextBox, _saveButton, _openFolderButton, _archiveButton
         });
 
         // 7. File Import Card
@@ -278,8 +302,14 @@ internal sealed class DecoderPanel : UserControl
             _headerBar,
             _errorBanner,
             _scopeControl,
-            _receiverCard,
-            _outputCard,
+            _receiverCard
+        });
+        if (!_isStandalone)
+        {
+            _contentStack.Controls.Add(_outputCard);
+        }
+        _contentStack.Controls.AddRange(new Control[]
+        {
             _saveCard,
             _importCard
         });
@@ -300,8 +330,6 @@ internal sealed class DecoderPanel : UserControl
 
         PerformStackLayout();
 
-        _pollTimer = new System.Windows.Forms.Timer { Interval = PollIntervalMs };
-        _pollTimer.Tick += OnPollTimerTick;
         _pollTimer.Start();
     }
 
@@ -314,6 +342,7 @@ internal sealed class DecoderPanel : UserControl
     {
         if (disposing)
         {
+            _constructed = false;
             _pollTimer.Stop();
             _pollTimer.Tick -= OnPollTimerTick;
             _pollTimer.Dispose();
@@ -330,59 +359,73 @@ internal sealed class DecoderPanel : UserControl
             _decodedBitmap?.Dispose();
             _decodedBitmap = null;
 
+            if (_isStandalone)
+            {
+                _outputCard.Dispose();
+            }
+
             _toolTip.Dispose();
-            _fonts.Dispose();
         }
 
-        base.Dispose(disposing);
+        try
+        {
+            base.Dispose(disposing);
+        }
+        finally
+        {
+            if (disposing)
+            {
+                _fonts.Dispose();
+            }
+        }
     }
 
     protected override void OnBackColorChanged(EventArgs e)
     {
         base.OnBackColorChanged(e);
-        RefreshHostAppearance(rebuildFonts: false);
+        RefreshHostAppearance();
     }
 
     protected override void OnForeColorChanged(EventArgs e)
     {
         base.OnForeColorChanged(e);
-        RefreshHostAppearance(rebuildFonts: false);
+        RefreshHostAppearance();
     }
 
     protected override void OnParentBackColorChanged(EventArgs e)
     {
         base.OnParentBackColorChanged(e);
-        RefreshHostAppearance(rebuildFonts: false);
+        RefreshHostAppearance();
     }
 
     protected override void OnParentForeColorChanged(EventArgs e)
     {
         base.OnParentForeColorChanged(e);
-        RefreshHostAppearance(rebuildFonts: false);
+        RefreshHostAppearance();
     }
 
     protected override void OnSystemColorsChanged(EventArgs e)
     {
         base.OnSystemColorsChanged(e);
-        RefreshHostAppearance(rebuildFonts: false);
+        RefreshHostAppearance();
     }
 
     protected override void OnParentChanged(EventArgs e)
     {
         base.OnParentChanged(e);
-        RefreshHostAppearance(rebuildFonts: false);
+        RefreshHostAppearance();
     }
 
     protected override void OnFontChanged(EventArgs e)
     {
         base.OnFontChanged(e);
-        RefreshHostAppearance(rebuildFonts: true);
+        RefreshHostAppearance();
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
         base.OnDpiChangedAfterParent(e);
-        RefreshHostAppearance(rebuildFonts: true);
+        RefreshHostAppearance();
     }
 
     protected override void OnResize(EventArgs e)
@@ -391,6 +434,29 @@ internal sealed class DecoderPanel : UserControl
         if (_constructed)
         {
             PerformStackLayout();
+        }
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (!_constructed || IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        if (Visible)
+        {
+            if (!_pollTimer.Enabled)
+            {
+                _pollTimer.Start();
+            }
+
+            PollSafely(forceUpdate: false);
+        }
+        else
+        {
+            _pollTimer.Stop();
         }
     }
 
@@ -440,6 +506,22 @@ internal sealed class DecoderPanel : UserControl
 
     private void OnPollTimerTick(object? sender, EventArgs e)
     {
+        // Skip work when hidden or minimized to avoid unnecessary polling/painting.
+        if (IsDisposed || Disposing || !Visible || _inTimerTick)
+        {
+            return;
+        }
+
+        if (FindForm() is { WindowState: FormWindowState.Minimized })
+        {
+            return;
+        }
+
+        PollSafely(forceUpdate: false);
+    }
+
+    private void PollSafely(bool forceUpdate)
+    {
         if (IsDisposed || Disposing || _inTimerTick)
         {
             return;
@@ -448,7 +530,7 @@ internal sealed class DecoderPanel : UserControl
         _inTimerTick = true;
         try
         {
-            PollAndRender(forceUpdate: false);
+            PollAndRender(forceUpdate);
         }
         catch (Exception ex)
         {
@@ -505,10 +587,20 @@ internal sealed class DecoderPanel : UserControl
     private void RenderSnapshot(Snapshot snap, bool forceUpdate)
     {
         bool sameRef = !forceUpdate && ReferenceEquals(snap, _latestSnapshot);
+        bool offline = IsBridgeOffline(snap);
+        bool offlineChanged = _offlineActive != offline;
+        _offlineActive = offline;
         _latestSnapshot = snap;
 
+        // Suppress LIVE in the scope while the StudioSession bridge is offline.
+        Snapshot scopeSnap = offline && snap.Running ? snap with { Running = false } : snap;
+
         // Always tick scope so peak-hold level meter decays smoothly.
-        _scopeControl.UpdateSnapshot(snap);
+        _scopeControl.UpdateSnapshot(scopeSnap);
+        if (offlineChanged)
+        {
+            _offlineLabel.Visible = offline;
+        }
 
         string scopeTip = _scopeControl.BuildTelemetryTooltip();
         if (!string.Equals(scopeTip, _lastScopeTooltip, StringComparison.Ordinal))
@@ -524,7 +616,7 @@ internal sealed class DecoderPanel : UserControl
             sameRef = false;
         }
 
-        if (_copyFeedbackText is not null && nowTick >= _copyFeedbackUntilTick)
+        if (!_isStandalone && _copyFeedbackText is not null && nowTick >= _copyFeedbackUntilTick)
         {
             _copyFeedbackText = null;
             SetControlText(_copyOutputButton, UiStrings.BtnCopy(_lang));
@@ -532,11 +624,16 @@ internal sealed class DecoderPanel : UserControl
 
         if (sameRef)
         {
-            UpdateErrorBanner();
+            bool bannerChanged = UpdateErrorBanner();
+            if (offlineChanged || bannerChanged)
+            {
+                PerformStackLayout();
+            }
+
             return;
         }
 
-        bool layoutNeeded = false;
+        bool layoutNeeded = offlineChanged;
 
         // 1. Transport & Import button states
         SetControlEnabled(_startButton, !snap.Importing && !snap.Running);
@@ -552,54 +649,66 @@ internal sealed class DecoderPanel : UserControl
         _importCard.StatusText = snap.Importing ? UiStrings.StatusImporting(_lang) : "WAV / RAW";
         _importCard.StatusColor = snap.Importing ? _theme.Accent : _theme.TextMuted;
 
-        // 2. Decoded Bitmap (fast reference check on immutable Snapshot.Argb)
-        SyncDecodedBitmap(snap);
-
-        // 3. Decoded Text (flicker-free incremental append when streaming)
-        string safeText = snap.Text ?? string.Empty;
-        if (!string.Equals(safeText, _lastRenderedText, StringComparison.Ordinal))
+        if (!_isStandalone)
         {
-            UpdateOutputTextBox(safeText);
-            _lastRenderedText = safeText;
+            // 2. Decoded Bitmap (fast reference check on immutable Snapshot.Argb)
+            SyncDecodedBitmap(snap);
+
+            // 3. Decoded Text (flicker-free incremental append when streaming)
+            string safeText = snap.Text ?? string.Empty;
+            if (!string.Equals(safeText, _lastRenderedText, StringComparison.Ordinal))
+            {
+                UpdateOutputTextBox(safeText);
+                _lastRenderedText = safeText;
+            }
+
+            if (_zoomPopup is { IsDisposed: false })
+            {
+                _zoomPopup.UpdateContent(_decodedBitmap, safeText, snap.Mode);
+            }
+
+            // 4. Adaptive Output View visibility (Image, Text, or Both)
+            bool hasImage = _decodedBitmap is not null;
+            bool hasText = safeText.Length > 0;
+            Mode hintMode = snap.Mode != Mode.Auto ? snap.Mode : _selectedMode;
+            bool preferTextWhenEmpty = UiStrings.IsTextMode(hintMode);
+
+            bool showImage = hasImage || (!hasText && !preferTextWhenEmpty);
+            bool showText = hasText || (!hasImage && preferTextWhenEmpty);
+
+            if (showImage != _lastShowImage || showText != _lastShowText ||
+                _imageView.Visible != showImage || _outputTextBox.Visible != showText)
+            {
+                _lastShowImage = showImage;
+                _lastShowText = showText;
+                _imageView.Visible = showImage;
+                _outputTextBox.Visible = showText;
+                layoutNeeded = true;
+            }
+
+            SetControlEnabled(_copyOutputButton, hasImage || hasText);
+            SetControlEnabled(_zoomOutputButton, hasImage || hasText);
         }
 
-        if (_zoomPopup is { IsDisposed: false })
-        {
-            _zoomPopup.UpdateContent(_decodedBitmap, safeText, snap.Mode);
-        }
+        // 5. Save availability strictly respects snapshot.CanSave and HTML + WAV audio needs.
+        bool canSave = CanSaveSnapshot(snap);
+        bool missingAudio = canSave &&
+            _settings.Format == CardFormat.HtmlWithAudio &&
+            snap.Audio is not { Samples: > 0 };
+        SetControlEnabled(_saveButton, canSave && !missingAudio && !_saving);
 
-        // 4. Adaptive Output View visibility (Image, Text, or Both)
-        bool hasImage = _decodedBitmap is not null;
-        bool hasText = safeText.Length > 0;
-        Mode hintMode = snap.Mode != Mode.Auto ? snap.Mode : _selectedMode;
-        bool preferTextWhenEmpty = UiStrings.IsTextMode(hintMode);
-
-        bool showImage = hasImage || (!hasText && !preferTextWhenEmpty);
-        bool showText = hasText || (!hasImage && preferTextWhenEmpty);
-
-        if (showImage != _lastShowImage || showText != _lastShowText ||
-            _imageView.Visible != showImage || _outputTextBox.Visible != showText)
-        {
-            _lastShowImage = showImage;
-            _lastShowText = showText;
-            _imageView.Visible = showImage;
-            _outputTextBox.Visible = showText;
-            layoutNeeded = true;
-        }
-
-        SetControlEnabled(_copyOutputButton, hasImage || hasText);
-        SetControlEnabled(_zoomOutputButton, hasImage || hasText);
-
-        // 5. Save availability strictly respects snapshot.CanSave
-        bool canSave = snap.Text is not null
-            ? snap.CanSave
-            : (snap.Mode is not (Mode.LiveDigitalTv or Mode.Auto) && snap.Argb is not null);
-        SetControlEnabled(_saveButton, canSave && !_saving);
+        string saveTip = missingAudio ? UiStrings.TooltipSaveNoAudio(_lang) : string.Empty;
+        SetToolTipIfChanged(_saveButton, ref _lastSaveButtonTooltip, saveTip);
 
         if (_saveFeedbackText is not null)
         {
             _saveCard.StatusText = _saveFeedbackText;
             _saveCard.StatusColor = _theme.LiveGreen;
+        }
+        else if (missingAudio)
+        {
+            _saveCard.StatusText = UiStrings.SaveNoAudio(_lang);
+            _saveCard.StatusColor = _theme.WarningAmber;
         }
         else if (canSave)
         {
@@ -798,10 +907,13 @@ internal sealed class DecoderPanel : UserControl
         }
     }
 
+    internal UiLanguage Language => _lang;
+    internal event Action<UiLanguage>? LanguageChanged;
     private void OnLanguageToggleClicked(object? sender, EventArgs e)
     {
         _lang = _lang == UiLanguage.ZhHans ? UiLanguage.En : UiLanguage.ZhHans;
         _settings.PreferredLanguage = _lang;
+        LanguageChanged?.Invoke(_lang);
         _settings.SaveOnUserEdit();
 
         PopulateSelectorsAndStrings();
@@ -940,10 +1052,18 @@ internal sealed class DecoderPanel : UserControl
     private void OnCardOptionsChanged(object? sender, EventArgs e)
     {
         if (_suppressEvents || _formatCombo.SelectedIndex < 0 || _templateCombo.SelectedIndex < 0) return;
-        _settings.Format = (CardFormat)_formatCombo.SelectedIndex;
+        CardFormat previousFormat = _settings.Format;
+        CardFormat nextFormat = (CardFormat)_formatCombo.SelectedIndex;
+        _settings.Format = nextFormat;
         _settings.Template = (CardTemplate)_templateCombo.SelectedIndex;
+        if (previousFormat != nextFormat)
+        {
+            _saveFeedbackText = null;
+        }
+
         _settings.SaveOnUserEdit();
         ConfigureNotes();
+        RenderSnapshot(_latestSnapshot, forceUpdate: true);
     }
 
     private void ConfigureNotes()
@@ -960,11 +1080,20 @@ internal sealed class DecoderPanel : UserControl
     private async void OnSaveClicked(object? sender, EventArgs e)
     {
         Snapshot snap = _latestSnapshot;
-        bool canSave = snap.Text is not null
-            ? snap.CanSave
-            : (snap.Mode is not (Mode.LiveDigitalTv or Mode.Auto) && snap.Argb is not null);
-        if (!canSave || _saving)
+        if (!CanSaveSnapshot(snap) || _saving)
         {
+            return;
+        }
+
+        CardFormat format = _settings.Format;
+        if (format == CardFormat.HtmlWithAudio && snap.Audio is not { Samples: > 0 })
+        {
+            _localError = UiStrings.AudioUnavailableError(_lang);
+            if (UpdateErrorBanner())
+            {
+                PerformStackLayout();
+            }
+
             return;
         }
 
@@ -974,7 +1103,6 @@ internal sealed class DecoderPanel : UserControl
             string notes = (_notesTextBox.Text ?? string.Empty).Trim();
             _saving = true;
             _saveButton.Enabled = false;
-            CardFormat format = _settings.Format;
             CardTemplate template = _settings.Template;
             string savedPath = await Task.Run(() => _receiver.Save(snap, notes, format, template));
             if (IsDisposed || Disposing) return;
@@ -1030,6 +1158,23 @@ internal sealed class DecoderPanel : UserControl
                 FileName = dir,
                 UseShellExecute = true
             });
+        }
+        catch (Exception ex)
+        {
+            _localError = ex.Message;
+            if (UpdateErrorBanner())
+            {
+                PerformStackLayout();
+            }
+        }
+    }
+
+    private void OnArchiveClicked(object? sender, EventArgs e)
+    {
+        try
+        {
+            _localError = null;
+            ReceptionLibrary.Show(this, _receiver, _lang);
         }
         catch (Exception ex)
         {
@@ -1195,7 +1340,9 @@ internal sealed class DecoderPanel : UserControl
         _suppressEvents = true;
         try
         {
-            _titleLabel.Text = UiStrings.AppTitle(_lang);
+            _titleLabel.Text = _isStandalone
+                ? UiStrings.Pick(_lang, "Receiver Controls", "接收控制")
+                : UiStrings.AppTitle(_lang);
             _langButton.Text = UiStrings.LangSwitchLabel(_lang);
             _toolTip.SetToolTip(_langButton, UiStrings.LangSwitchTooltip(_lang));
 
@@ -1207,6 +1354,9 @@ internal sealed class DecoderPanel : UserControl
             _qualityLabel.Text = UiStrings.LabelQuality(_lang);
             _toolTip.SetToolTip(_modeCombo, UiStrings.TooltipModeClears(_lang));
             _toolTip.SetToolTip(_qualityCombo, UiStrings.TooltipQualityClears(_lang));
+            _offlineLabel.Text = UiStrings.OfflineNotice(_lang);
+            _offlineLabel.AccessibleName = UiStrings.OfflineNotice(_lang);
+            _toolTip.SetToolTip(_offlineLabel, UiStrings.TooltipOffline(_lang));
 
             // Populate all modes EXCEPT LiveDigitalTv
             _modeCombo.BeginUpdate();
@@ -1243,12 +1393,15 @@ internal sealed class DecoderPanel : UserControl
             _qualityCombo.EndUpdate();
 
             // Output Card
-            _outputCard.Title = UiStrings.SectionOutput(_lang);
-            _copyOutputButton.Text = _copyFeedbackText ?? UiStrings.BtnCopy(_lang);
-            _zoomOutputButton.Text = UiStrings.BtnZoom(_lang);
-            _imageView.EmptyText = UiStrings.WaitingImage(_lang);
-            _imageView.ZoomHint = UiStrings.ClickToZoomHint(_lang);
-            _outputTextBox.PlaceholderText = UiStrings.WaitingText(_lang);
+            if (!_isStandalone)
+            {
+                _outputCard.Title = UiStrings.SectionOutput(_lang);
+                _copyOutputButton.Text = _copyFeedbackText ?? UiStrings.BtnCopy(_lang);
+                _zoomOutputButton.Text = UiStrings.BtnZoom(_lang);
+                _imageView.EmptyText = UiStrings.WaitingImage(_lang);
+                _imageView.ZoomHint = UiStrings.ClickToZoomHint(_lang);
+                _outputTextBox.PlaceholderText = UiStrings.WaitingText(_lang);
+            }
 
             // Save Card
             _saveCard.Title = UiStrings.SectionSave(_lang);
@@ -1272,6 +1425,10 @@ internal sealed class DecoderPanel : UserControl
             ConfigureNotes();
             _saveButton.Text = UiStrings.BtnSave(_lang);
             _openFolderButton.Text = UiStrings.BtnOpenFolder(_lang);
+            _archiveButton.Text = UiStrings.BtnArchive(_lang);
+            _archiveButton.AccessibleName = UiStrings.ArchiveAccessibleName(_lang);
+            _archiveButton.AccessibleDescription = UiStrings.TooltipArchive(_lang);
+            _toolTip.SetToolTip(_archiveButton, UiStrings.TooltipArchive(_lang));
 
             string cardDir = string.Empty;
             try
@@ -1329,25 +1486,14 @@ internal sealed class DecoderPanel : UserControl
         }
     }
 
-    private void RefreshHostAppearance(bool rebuildFonts)
+    private void RefreshHostAppearance()
     {
         if (!_constructed || IsDisposed)
         {
             return;
         }
 
-        if (rebuildFonts)
-        {
-            UiFontSet oldFonts = _fonts;
-            _fonts = new UiFontSet(base.Font);
-            ApplyTheme();
-            oldFonts.Dispose();
-        }
-        else
-        {
-            ApplyTheme();
-        }
-
+        ApplyTheme();
         PerformStackLayout();
     }
 
@@ -1369,7 +1515,9 @@ internal sealed class DecoderPanel : UserControl
         _errorBanner.ApplyTheme(_theme, _fonts.Small);
         _scopeControl.ApplyThemeAndLanguage(_theme, _fonts, _lang);
 
-        SectionCard[] cards = { _receiverCard, _outputCard, _saveCard, _importCard };
+        SectionCard[] cards = _isStandalone
+            ? [_receiverCard, _saveCard, _importCard]
+            : [_receiverCard, _outputCard, _saveCard, _importCard];
         foreach (SectionCard card in cards)
         {
             card.ApplyTheme(_theme, _fonts);
@@ -1378,7 +1526,7 @@ internal sealed class DecoderPanel : UserControl
         ActionButton[] bodyButtons =
         {
             _startButton, _pauseButton, _resetButton,
-            _saveButton, _openFolderButton,
+            _saveButton, _openFolderButton, _archiveButton,
             _importButton, _cancelImportButton
         };
         foreach (ActionButton btn in bodyButtons)
@@ -1387,10 +1535,13 @@ internal sealed class DecoderPanel : UserControl
             btn.ApplyTheme(_theme);
         }
 
-        _copyOutputButton.Font = _fonts.SmallBold;
-        _copyOutputButton.ApplyTheme(_theme);
-        _zoomOutputButton.Font = _fonts.SmallBold;
-        _zoomOutputButton.ApplyTheme(_theme);
+        if (!_isStandalone)
+        {
+            _copyOutputButton.Font = _fonts.SmallBold;
+            _copyOutputButton.ApplyTheme(_theme);
+            _zoomOutputButton.Font = _fonts.SmallBold;
+            _zoomOutputButton.ApplyTheme(_theme);
+        }
 
         Label[] labels = { _modeLabel, _qualityLabel, _inputKindLabel, _sampleRateLabel, _notesLabel, _formatLabel, _templateLabel };
         foreach (Label lbl in labels)
@@ -1399,6 +1550,12 @@ internal sealed class DecoderPanel : UserControl
             lbl.ForeColor = _theme.TextMuted;
             lbl.BackColor = _theme.CardBack;
         }
+
+        int noticePadX = Math.Max(4, (int)Math.Round(6 * (DeviceDpi / 96f)));
+        _offlineLabel.Padding = new Padding(noticePadX, 0, noticePadX, 0);
+        _offlineLabel.Font = _fonts.SmallBold;
+        _offlineLabel.ForeColor = _theme.TextPrimary;
+        _offlineLabel.BackColor = _theme.WarningSoft;
 
         _modeCombo.ApplyTheme(_theme, _fonts.Body);
         _qualityCombo.ApplyTheme(_theme, _fonts.Body);
@@ -1410,11 +1567,14 @@ internal sealed class DecoderPanel : UserControl
         _sampleRateCombo.BackColor = _theme.InputBack;
         _sampleRateCombo.ForeColor = _theme.TextPrimary;
 
-        _imageView.ApplyTheme(_theme, _fonts);
+        if (!_isStandalone)
+        {
+            _imageView.ApplyTheme(_theme, _fonts);
 
-        _outputTextBox.Font = _fonts.Mono;
-        _outputTextBox.BackColor = _theme.ScopeBack;
-        _outputTextBox.ForeColor = _theme.TextPrimary;
+            _outputTextBox.Font = _fonts.Mono;
+            _outputTextBox.BackColor = _theme.ScopeBack;
+            _outputTextBox.ForeColor = _theme.TextPrimary;
+        }
 
         _notesTextBox.Font = _fonts.Body;
         _notesTextBox.BackColor = _theme.InputBack;
@@ -1469,14 +1629,15 @@ internal sealed class DecoderPanel : UserControl
         int minStackW = S(210, scale);
         int stackW = Math.Max(minStackW, clientWidth - 1);
 
-        int outerPad = S(7, scale);
-        int cardGap = S(6, scale);
-        int cardPad = S(8, scale);
-        int rowGap = S(5, scale);
-        int colGap = S(5, scale);
-        int btnH = S(26, scale);
+        int outerPad = S(_isStandalone ? 10 : 7, scale);
+        int cardGap = S(_isStandalone ? 10 : 6, scale);
+        int cardPad = S(_isStandalone ? 10 : 8, scale);
+        int cardTopGap = S(_isStandalone ? 4 : 2, scale);
+        int rowGap = S(_isStandalone ? 7 : 5, scale);
+        int colGap = S(_isStandalone ? 6 : 5, scale);
+        int btnH = S(_isStandalone ? 28 : 26, scale);
         int miniBtnH = S(20, scale);
-        int labelColW = S(46, scale);
+        int labelColW = S(_isStandalone ? 56 : 46, scale);
 
         int cardW = Math.Max(S(180, scale), stackW - outerPad * 2);
         int innerW = Math.Max(S(150, scale), cardW - cardPad * 2);
@@ -1484,15 +1645,15 @@ internal sealed class DecoderPanel : UserControl
         _contentStack.SuspendLayout();
         try
         {
-            int y = S(5, scale);
+            int y = S(_isStandalone ? 8 : 5, scale);
 
             // 1. Header Bar
-            int headerH = S(24, scale);
+            int headerH = S(_isStandalone ? 26 : 24, scale);
             int langBtnW = S(46, scale);
             _headerBar.SetBounds(outerPad, y, cardW, headerH);
             _langButton.SetBounds(cardW - langBtnW, (headerH - S(22, scale)) / 2, langBtnW, S(22, scale));
             _titleLabel.SetBounds(0, 0, Math.Max(40, cardW - langBtnW - colGap), headerH);
-            y += headerH + S(4, scale);
+            y += headerH + S(_isStandalone ? 8 : 4, scale);
 
             // 2. Optional Error Banner
             if (_errorBanner.Visible)
@@ -1509,7 +1670,14 @@ internal sealed class DecoderPanel : UserControl
 
             // 4. Receiver Controls Card
             _receiverCard.SuspendLayout();
-            int ry = _receiverCard.HeaderHeight + S(2, scale);
+            int ry = _receiverCard.HeaderHeight + cardTopGap;
+            if (_offlineActive)
+            {
+                int noticeH = S(_isStandalone ? 22 : 20, scale);
+                _offlineLabel.SetBounds(cardPad, ry, innerW, noticeH);
+                ry += noticeH + rowGap;
+            }
+
             int btn3W = (innerW - colGap * 2) / 3;
             int btn3Rem = innerW - (btn3W * 2 + colGap * 2);
             _startButton.SetBounds(cardPad, ry, btn3W, btnH);
@@ -1531,38 +1699,41 @@ internal sealed class DecoderPanel : UserControl
             _receiverCard.ResumeLayout(false);
             y += ry + cardGap;
 
-            // 5. Decoded Output Card
-            _outputCard.SuspendLayout();
-            int hdrH = _outputCard.HeaderHeight;
-            int zoomW = S(58, scale);
-            int copyW = S(46, scale);
-            int hdrBtnY = Math.Max(S(2, scale), (hdrH - miniBtnH) / 2 + S(1, scale));
-            _zoomOutputButton.SetBounds(cardW - cardPad - zoomW, hdrBtnY, zoomW, miniBtnH);
-            _copyOutputButton.SetBounds(cardW - cardPad - zoomW - S(4, scale) - copyW, hdrBtnY, copyW, miniBtnH);
-
-            int oy = hdrH + S(3, scale);
-            if (_imageView.Visible)
+            // 5. Decoded Output Card (plugin sidebar only; standalone StudioSession uses LiveViewerControl)
+            if (!_isStandalone)
             {
-                int imgH = Math.Clamp((int)Math.Round(innerW * 0.72), S(148, scale), S(290, scale));
-                _imageView.SetBounds(cardPad, oy, innerW, imgH);
-                oy += imgH + (_outputTextBox.Visible ? rowGap : 0);
-            }
+                _outputCard.SuspendLayout();
+                int hdrH = _outputCard.HeaderHeight;
+                int zoomW = S(58, scale);
+                int copyW = S(46, scale);
+                int hdrBtnY = Math.Max(S(2, scale), (hdrH - miniBtnH) / 2 + S(1, scale));
+                _zoomOutputButton.SetBounds(cardW - cardPad - zoomW, hdrBtnY, zoomW, miniBtnH);
+                _copyOutputButton.SetBounds(cardW - cardPad - zoomW - S(4, scale) - copyW, hdrBtnY, copyW, miniBtnH);
 
-            if (_outputTextBox.Visible)
-            {
-                int txtH = _imageView.Visible ? S(64, scale) : S(128, scale);
-                _outputTextBox.SetBounds(cardPad, oy, innerW, txtH);
-                oy += txtH;
-            }
+                int oy = hdrH + S(3, scale);
+                if (_imageView.Visible)
+                {
+                    int imgH = Math.Clamp((int)Math.Round(innerW * 0.72), S(148, scale), S(290, scale));
+                    _imageView.SetBounds(cardPad, oy, innerW, imgH);
+                    oy += imgH + (_outputTextBox.Visible ? rowGap : 0);
+                }
 
-            oy += cardPad;
-            _outputCard.SetBounds(outerPad, y, cardW, oy);
-            _outputCard.ResumeLayout(false);
-            y += oy + cardGap;
+                if (_outputTextBox.Visible)
+                {
+                    int txtH = _imageView.Visible ? S(64, scale) : S(128, scale);
+                    _outputTextBox.SetBounds(cardPad, oy, innerW, txtH);
+                    oy += txtH;
+                }
+
+                oy += cardPad;
+                _outputCard.SetBounds(outerPad, y, cardW, oy);
+                _outputCard.ResumeLayout(false);
+                y += oy + cardGap;
+            }
 
             // 6. One-Click Save Card
             _saveCard.SuspendLayout();
-            int sy = _saveCard.HeaderHeight + S(2, scale);
+            int sy = _saveCard.HeaderHeight + cardTopGap;
             int optionH = _formatCombo.PreferredHeight;
             _formatLabel.SetBounds(cardPad, sy, labelColW, optionH);
             _formatCombo.SetBounds(cardPad + labelColW + colGap, sy, fieldInputW, optionH);
@@ -1579,6 +1750,8 @@ internal sealed class DecoderPanel : UserControl
             int saveW = Math.Max(S(80, scale), innerW - folderW - colGap);
             _saveButton.SetBounds(cardPad, sy, saveW, btnH);
             _openFolderButton.SetBounds(cardPad + saveW + colGap, sy, folderW, btnH);
+            sy += btnH + rowGap;
+            _archiveButton.SetBounds(cardPad, sy, innerW, btnH);
             sy += btnH + cardPad;
             _saveCard.SetBounds(outerPad, y, cardW, sy);
             _saveCard.ResumeLayout(false);
@@ -1586,7 +1759,7 @@ internal sealed class DecoderPanel : UserControl
 
             // 7. File Import Card
             _importCard.SuspendLayout();
-            int iy = _importCard.HeaderHeight + S(2, scale);
+            int iy = _importCard.HeaderHeight + cardTopGap;
             int kindH = _inputKindCombo.PreferredHeight;
             _inputKindLabel.SetBounds(cardPad, iy, labelColW, kindH);
             _inputKindCombo.SetBounds(cardPad + labelColW + colGap, iy, fieldInputW, kindH);
@@ -1639,6 +1812,23 @@ internal sealed class DecoderPanel : UserControl
         if (!string.Equals(control.Text, text, StringComparison.Ordinal))
         {
             control.Text = text;
+        }
+    }
+
+    private static bool CanSaveSnapshot(Snapshot snap) =>
+        snap.Text is not null
+            ? snap.CanSave
+            : (snap.Mode is not (Mode.LiveDigitalTv or Mode.Auto) && snap.Argb is not null);
+
+    private bool IsBridgeOffline(Snapshot snap) =>
+        _receiver is StudioSession studio && !studio.Connected && !snap.Importing;
+
+    private void SetToolTipIfChanged(Control control, ref string cache, string text)
+    {
+        if (!string.Equals(cache, text, StringComparison.Ordinal))
+        {
+            cache = text;
+            _toolTip.SetToolTip(control, text);
         }
     }
 

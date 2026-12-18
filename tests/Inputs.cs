@@ -58,22 +58,17 @@ internal sealed class Inputs : IDecoder
         SpinWait.SpinUntil(()=>!rx.Read().Importing,3000);
         check(rx.Read().Error != null,"truncated WAV");
         rx.Start();
-        var tap=new AudioTap(rx) { SampleRate=48000 };
         var stereo=samples.SelectMany(v=>new[]{v,v}).ToArray();
         var original=(float[])stereo.Clone();
-        unsafe
+        for(int pos=0; pos<stereo.Length;)
         {
-            fixed(float* p=stereo)
-            for(int pos=0; pos<stereo.Length;)
-            {
-                int block=Math.Min(4096,stereo.Length-pos);
-                tap.Process(p+pos,block);
-                pos+=block;
-                Thread.Sleep(3);
-            }
+            int block=Math.Min(4096,stereo.Length-pos);
+            rx.Offer(stereo.AsSpan(pos,block),48000);
+            pos+=block;
+            Thread.Sleep(3);
         }
         bool live=SpinWait.SpinUntil(()=>rx.Read().Text.Contains("HELLO"),3000);
-        check(live && rx.Read().Frequency==hz && rx.Read().Drops==0 && stereo.SequenceEqual(original),"SDR# hook, unmodified buffers and no drops");
+        check(live && rx.Read().Frequency==hz && rx.Read().Drops==0 && stereo.SequenceEqual(original),"receiver ingress, unmodified buffers and no drops");
         var before=rx.Read();
         hz+=100;
         check(rx.Read().Text=="" && rx.Read().Frequency==hz && rx.Read().Audio==null &&

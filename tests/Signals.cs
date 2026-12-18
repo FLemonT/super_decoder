@@ -106,10 +106,10 @@ internal sealed class Signals(double stretch = 1, double noise = .01, int rate =
             Tone(2250,.15*line); Tone(2010+i*4,.24*line); Tone(2300,.245*line);
         }
     }
-    public void Rtty(double baud, bool inverted = false, string? message = null)
+    public void Rtty(double baud, bool inverted = false, string? message = null, int markHz=2125, int spaceHz=2295)
     {
         double symbol = 1000 / baud;
-        void Bit(bool mark, double duration=1) => Tone(mark ^ inverted ? 2125 : 2295, symbol*duration);
+        void Bit(bool mark, double duration=1) => Tone(mark ^ inverted ? markHz : spaceHz, symbol*duration);
         Bit(true,20);
         const string alphabet="\0E\nA SIU\rDRJNFCKTZLWHYPQOBG\0MXV\0";
         int[] codes = message == null ? [31,20,1,18,18,24,4] : [31,..message.Select(c=>alphabet.IndexOf(c))];

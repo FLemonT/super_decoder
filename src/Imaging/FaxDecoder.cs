@@ -78,6 +78,15 @@ internal sealed class FaxDecoder : IDecoder
     private readonly Mode _requestedMode;
     private readonly Quality _quality;
     private readonly ISink _sink;
+    private readonly Tuning _tuning;
+    private readonly Telemetry? _telemetry;
+    private readonly AlignmentMode _alignment;
+    private readonly double _clockPpm;
+    private readonly double _loopGain;
+    private readonly int _holdoverLines;
+    private readonly double _phaseMs;
+    private readonly bool _headerlessEnabled;
+    private readonly bool _antiTearEnabled;
     private readonly bool _isAuto;
     private readonly bool _disabled;
     private readonly float[] _iqFir;
@@ -200,14 +209,38 @@ internal sealed class FaxDecoder : IDecoder
     private bool _hasMarginTemplate;
 
     private readonly int[] _argbLine = new int[LineWidth];
+    private readonly double[] _timingState = new double[NativeTiming.StateDoubles];
+    private double _timingLine;
     private Mode _lastReportedMode = Mode.Auto;
     private double _lastReportedConfidence = -1.0;
 
-    public FaxDecoder(Mode mode, Quality quality, ISink sink)
+    private void ResetTimingState()
+    {
+        _timingLine = 0.0;
+        NativeTiming.FaxReset(
+            _timingState,
+            _nominalSamplesPerLine,
+            _samplesPerLine,
+            (int)_alignment,
+            _clockPpm,
+            _loopGain,
+            _holdoverLines);
+    }
+
+    public FaxDecoder(Mode mode, Quality quality, ISink sink, Tuning? tuning = null, Telemetry? telemetry = null)
     {
         _requestedMode = mode;
         _quality = quality;
         _sink = sink;
+        _tuning = tuning ?? new Tuning();
+        _telemetry = telemetry;
+        _alignment = _tuning.Alignment;
+        _clockPpm = Math.Clamp(double.IsFinite(_tuning.ClockPpm) ? _tuning.ClockPpm : 0.0, -6000.0, 6000.0);
+        _loopGain = Math.Clamp(double.IsFinite(_tuning.LoopGain) ? _tuning.LoopGain : 1.0, 0.1, 2.0);
+        _holdoverLines = Math.Clamp(_tuning.HoldoverLines, 1, 40);
+        _phaseMs = Math.Clamp(double.IsFinite(_tuning.PhaseMs) ? _tuning.PhaseMs : 0.0, -100.0, 100.0);
+        _headerlessEnabled = _tuning.Headerless;
+        _antiTearEnabled = _tuning.AntiTear;
 
         if (mode is Mode.Fax60 or Mode.Fax90 or Mode.Fax120 or Mode.Fax240)
         {
@@ -215,8 +248,11 @@ internal sealed class FaxDecoder : IDecoder
             _disabled = false;
             _activeMode = mode;
             _nominalSamplesPerLine = GetNominalSamplesPerLine(mode);
-            _samplesPerLine = _nominalSamplesPerLine;
+            _samplesPerLine = _alignment == AlignmentMode.Manual
+                ? _nominalSamplesPerLine * (1.0 + _clockPpm * 1e-6)
+                : _nominalSamplesPerLine;
             _state = DecoderState.ReceivingImage;
+            ResetTimingState();
         }
         else if (mode == Mode.Auto)
         {
@@ -927,7 +963,10 @@ internal sealed class FaxDecoder : IDecoder
         {
             _activeMode = matchedMode;
             _nominalSamplesPerLine = nominal;
-            _samplesPerLine = estPeriod;
+            _samplesPerLine = _alignment == AlignmentMode.Manual
+                ? nominal * (1.0 + _clockPpm * 1e-6)
+                : estPeriod;
+            ResetTimingState();
             _readCursor = Math.Max(EarliestAvailableSample(), latestAlignedStart);
 
             if (_state != DecoderState.PhasingLocked)
@@ -941,7 +980,10 @@ internal sealed class FaxDecoder : IDecoder
         else
         {
             // Manual mode: lines have been streaming immediately; refine period & phase and arm page-top wrap on image start.
-            _samplesPerLine = estPeriod;
+            _samplesPerLine = _alignment == AlignmentMode.Manual
+                ? _nominalSamplesPerLine * (1.0 + _clockPpm * 1e-6)
+                : estPeriod;
+            ResetTimingState();
             if (_state != DecoderState.PhasingLocked && (!_phasedThisPage || _pageLinesEmitted >= 8))
             {
                 _state = DecoderState.PhasingLocked;
@@ -958,6 +1000,11 @@ internal sealed class FaxDecoder : IDecoder
 
     private void EvaluateHeaderlessAutoLock(bool isFlush)
     {
+        if (!_headerlessEnabled)
+        {
+            return;
+        }
+
         // During live streaming, require >= 9.0 seconds (5400 bins = 9 lines at 60 LPM, 18 at 120 LPM)
         // so all 4 LPMs compete head-to-head. On Flush(), allow >= 4.0 seconds for short test clips.
         long startBin = _activeSegmentStartSample / BinDecimation;
@@ -1155,7 +1202,10 @@ internal sealed class FaxDecoder : IDecoder
         // Lock onto headerless WEFAX transmission and rewind _readCursor to the start of the buffered valid signal!
         _activeMode = winner;
         _nominalSamplesPerLine = CandidateNominalSamples[bestIdx];
-        _samplesPerLine = bestPeriodSamples[bestIdx];
+        _samplesPerLine = _alignment == AlignmentMode.Manual
+            ? _nominalSamplesPerLine * (1.0 + _clockPpm * 1e-6)
+            : bestPeriodSamples[bestIdx];
+        ResetTimingState();
         _state = DecoderState.ReceivingImage;
         ResetForNewPage(resetPhasingFlag: true);
 
@@ -1750,103 +1800,128 @@ internal sealed class FaxDecoder : IDecoder
     {
         long earliest = EarliestAvailableSample();
         long maxSample = Math.Max(earliest, _demodCount - 1);
+        if (_alignment == AlignmentMode.Manual && _phaseMs != 0.0)
+        {
+            double ratio = lineLen / Math.Max(1.0, _nominalSamplesPerLine);
+            lineStart += _phaseMs * 12.0 * ratio;
+        }
         double spp = lineLen / LineWidth;
         int dropoutPixels = 0;
 
-        if (_quality == Quality.Eco)
+        bool nativeResampled = NativeTiming.FaxResampleLine(
+            _lumRing,
+            _dropRing,
+            LumRingMask,
+            (int)(earliest & LumRingMask),
+            Math.Max(0.0, maxSample - earliest),
+            lineStart - earliest,
+            lineLen,
+            LineWidth,
+            (int)_quality,
+            _antiTearEnabled,
+            _hasPrevCleanLine,
+            _prevCleanLine,
+            _currLineFloat,
+            out dropoutPixels);
+
+        if (!nativeResampled)
         {
-            // Fast linear interpolation at each pixel center.
-            for (int x = 0; x < LineWidth; x++)
+            dropoutPixels = 0;
+            if (_quality == Quality.Eco)
             {
-                double pos = lineStart + (x + 0.5) * spp;
-                long i0 = (long)Math.Floor(pos);
-                float frac = (float)(pos - i0);
-                long c0 = Math.Clamp(i0, earliest, maxSample);
-                long c1 = Math.Clamp(i0 + 1, earliest, maxSample);
-                float v = _lumRing[(int)(c0 & LumRingMask)] * (1.0f - frac) + _lumRing[(int)(c1 & LumRingMask)] * frac;
-                _currLineFloat[x] = Math.Clamp(v, 0f, 1f);
-            }
-        }
-        else
-        {
-            // Exact fractional area-average box integration across [x * spp, (x + 1) * spp] (optimal LPM-matched anti-aliasing),
-            // augmented in Quality.Detail with Catmull-Rom cubic Hermite sub-pixel sharpening + deep-fade anti-tear repair.
-            double invSpp = 1.0 / spp;
-            bool useDetailCubic = _quality == Quality.Detail;
-
-            for (int x = 0; x < LineWidth; x++)
-            {
-                double s0 = lineStart + x * spp;
-                double s1 = s0 + spp;
-                long i0 = (long)Math.Floor(s0);
-                long i1 = (long)Math.Floor(s1);
-
-                double areaSum;
-                bool hasDrop = false;
-
-                if (i0 == i1)
+                // Fast linear interpolation at each pixel center.
+                for (int x = 0; x < LineWidth; x++)
                 {
+                    double pos = lineStart + (x + 0.5) * spp;
+                    long i0 = (long)Math.Floor(pos);
+                    float frac = (float)(pos - i0);
                     long c0 = Math.Clamp(i0, earliest, maxSample);
-                    int r0 = (int)(c0 & LumRingMask);
-                    areaSum = (s1 - s0) * _lumRing[r0];
-                    hasDrop = _dropRing[r0] != 0;
+                    long c1 = Math.Clamp(i0 + 1, earliest, maxSample);
+                    float v = _lumRing[(int)(c0 & LumRingMask)] * (1.0f - frac) + _lumRing[(int)(c1 & LumRingMask)] * frac;
+                    _currLineFloat[x] = Math.Clamp(v, 0f, 1f);
                 }
-                else
-                {
-                    long cFirst = Math.Clamp(i0, earliest, maxSample);
-                    int rFirst = (int)(cFirst & LumRingMask);
-                    areaSum = (1.0 - (s0 - i0)) * _lumRing[rFirst];
-                    hasDrop = _dropRing[rFirst] != 0;
+            }
+            else
+            {
+                // Exact fractional area-average box integration across [x * spp, (x + 1) * spp] (optimal LPM-matched anti-aliasing),
+                // augmented in Quality.Detail with Catmull-Rom cubic Hermite sub-pixel sharpening + deep-fade anti-tear repair.
+                double invSpp = 1.0 / spp;
+                bool useDetailCubic = _quality == Quality.Detail;
 
-                    for (long idx = i0 + 1; idx < i1; idx++)
+                for (int x = 0; x < LineWidth; x++)
+                {
+                    double s0 = lineStart + x * spp;
+                    double s1 = s0 + spp;
+                    long i0 = (long)Math.Floor(s0);
+                    long i1 = (long)Math.Floor(s1);
+
+                    double areaSum;
+                    bool hasDrop = false;
+
+                    if (i0 == i1)
                     {
-                        long cm = Math.Clamp(idx, earliest, maxSample);
-                        int rm = (int)(cm & LumRingMask);
-                        areaSum += _lumRing[rm];
-                        hasDrop |= _dropRing[rm] != 0;
+                        long c0 = Math.Clamp(i0, earliest, maxSample);
+                        int r0 = (int)(c0 & LumRingMask);
+                        areaSum = (s1 - s0) * _lumRing[r0];
+                        hasDrop = _dropRing[r0] != 0;
+                    }
+                    else
+                    {
+                        long cFirst = Math.Clamp(i0, earliest, maxSample);
+                        int rFirst = (int)(cFirst & LumRingMask);
+                        areaSum = (1.0 - (s0 - i0)) * _lumRing[rFirst];
+                        hasDrop = _dropRing[rFirst] != 0;
+
+                        for (long idx = i0 + 1; idx < i1; idx++)
+                        {
+                            long cm = Math.Clamp(idx, earliest, maxSample);
+                            int rm = (int)(cm & LumRingMask);
+                            areaSum += _lumRing[rm];
+                            hasDrop |= _dropRing[rm] != 0;
+                        }
+
+                        double tailFrac = s1 - i1;
+                        if (tailFrac > 1e-9)
+                        {
+                            long cLast = Math.Clamp(i1, earliest, maxSample);
+                            int rLast = (int)(cLast & LumRingMask);
+                            areaSum += tailFrac * _lumRing[rLast];
+                            hasDrop |= _dropRing[rLast] != 0;
+                        }
                     }
 
-                    double tailFrac = s1 - i1;
-                    if (tailFrac > 1e-9)
+                    float v = (float)(areaSum * invSpp);
+
+                    if (useDetailCubic && !hasDrop)
                     {
-                        long cLast = Math.Clamp(i1, earliest, maxSample);
-                        int rLast = (int)(cLast & LumRingMask);
-                        areaSum += tailFrac * _lumRing[rLast];
-                        hasDrop |= _dropRing[rLast] != 0;
+                        // Blend sub-sample Catmull-Rom cubic evaluation at pixel midpoint for crisp fine text/isobars at 120/240 LPM.
+                        double mid = 0.5 * (s0 + s1);
+                        long im = (long)Math.Floor(mid);
+                        float t = (float)(mid - im);
+                        float p0 = _lumRing[(int)(Math.Clamp(im - 1, earliest, maxSample) & LumRingMask)];
+                        float p1 = _lumRing[(int)(Math.Clamp(im, earliest, maxSample) & LumRingMask)];
+                        float p2 = _lumRing[(int)(Math.Clamp(im + 1, earliest, maxSample) & LumRingMask)];
+                        float p3 = _lumRing[(int)(Math.Clamp(im + 2, earliest, maxSample) & LumRingMask)];
+                        float cubic = CatmullRom(p0, p1, p2, p3, t);
+                        float cubicWeight = spp < 2.5 ? 0.55f : (spp < 4.8 ? 0.30f : 0.15f);
+                        v = (1.0f - cubicWeight) * v + cubicWeight * cubic;
                     }
-                }
 
-                float v = (float)(areaSum * invSpp);
+                    v = Math.Clamp(v, 0f, 1f);
 
-                if (useDetailCubic && !hasDrop)
-                {
-                    // Blend sub-sample Catmull-Rom cubic evaluation at pixel midpoint for crisp fine text/isobars at 120/240 LPM.
-                    double mid = 0.5 * (s0 + s1);
-                    long im = (long)Math.Floor(mid);
-                    float t = (float)(mid - im);
-                    float p0 = _lumRing[(int)(Math.Clamp(im - 1, earliest, maxSample) & LumRingMask)];
-                    float p1 = _lumRing[(int)(Math.Clamp(im, earliest, maxSample) & LumRingMask)];
-                    float p2 = _lumRing[(int)(Math.Clamp(im + 1, earliest, maxSample) & LumRingMask)];
-                    float p3 = _lumRing[(int)(Math.Clamp(im + 2, earliest, maxSample) & LumRingMask)];
-                    float cubic = CatmullRom(p0, p1, p2, p3, t);
-                    float cubicWeight = spp < 2.5 ? 0.55f : (spp < 4.8 ? 0.30f : 0.15f);
-                    v = (1.0f - cubicWeight) * v + cubicWeight * cubic;
-                }
-
-                v = Math.Clamp(v, 0f, 1f);
-
-                // Anti-tear vertical repair ONLY on genuine RF carrier-null dropout pixels (zero effect on normal signals).
-                if (hasDrop)
-                {
-                    dropoutPixels++;
-                    if (_hasPrevCleanLine)
+                    // Anti-tear vertical repair ONLY on genuine RF carrier-null dropout pixels (zero effect on normal signals).
+                    if (hasDrop && _antiTearEnabled)
                     {
-                        float blend = _quality == Quality.Detail ? 0.65f : 0.45f;
-                        v = (1.0f - blend) * v + blend * _prevCleanLine[x];
+                        dropoutPixels++;
+                        if (_hasPrevCleanLine)
+                        {
+                            float blend = _quality == Quality.Detail ? 0.65f : 0.45f;
+                            v = (1.0f - blend) * v + blend * _prevCleanLine[x];
+                        }
                     }
-                }
 
-                _currLineFloat[x] = v;
+                    _currLineFloat[x] = v;
+                }
             }
         }
 
@@ -1896,6 +1971,7 @@ internal sealed class FaxDecoder : IDecoder
         }
 
         double phaseErrSamples = 0.0;
+        double measurementQuality = 0.5;
         bool hasMeasurement = false;
 
         if (_hasPrevCorrProfile)
@@ -1954,6 +2030,7 @@ internal sealed class FaxDecoder : IDecoder
                         avgCorr += qCorrs[i];
                     }
                     avgCorr /= validQuarters;
+                    measurementQuality = Math.Clamp(avgCorr, 0.2, 1.0);
                     if (avgCorr > 0.72 && _pageLinesEmitted % 12 == 0)
                     {
                         ReportDetect(_activeMode, Math.Min(0.97, Math.Max(_lastReportedConfidence, 0.75 + 0.20 * avgCorr)));
@@ -1991,24 +2068,43 @@ internal sealed class FaxDecoder : IDecoder
 
         if (!hasMeasurement)
         {
-            return;
+            measurementQuality = 0.0;
         }
 
-        // Hard anti-tear slew limiter + critically damped Alpha-Beta PLL:
-        // Never shifts any single scanline by more than ~0.6 pixels while effortlessly tracking +-3000 ppm clock drift.
-        double maxErrSamples = _samplesPerLine * 0.0035;
-        double clampedErr = Math.Clamp(phaseErrSamples, -maxErrSamples, maxErrSamples);
+        double samplesPerLine = _samplesPerLine;
+        bool updated = NativeTiming.FaxAlignUpdate(
+            _timingState,
+            _timingLine++,
+            hasMeasurement,
+            phaseErrSamples,
+            measurementQuality,
+            _nominalSamplesPerLine,
+            ref samplesPerLine,
+            (int)_alignment,
+            _clockPpm,
+            _loopGain,
+            _holdoverLines,
+            (int)_quality,
+            LineWidth,
+            out double phaseNudge,
+            out double errorSamples,
+            out double driftPpm,
+            out int missed,
+            out int locked,
+            out bool stepDetected);
 
-        double alpha = _quality == Quality.Detail ? 0.075 : 0.055;
-        double beta = _quality == Quality.Detail ? 0.0024 : 0.0018;
-        double maxStep = (_samplesPerLine / LineWidth) * 0.65; // <= 0.65 pixel step per line => zero tearing
+        if (updated)
+        {
+            if (hasMeasurement)
+            {
+                _readCursor += phaseNudge;
+                _samplesPerLine = _alignment == AlignmentMode.Manual
+                    ? _nominalSamplesPerLine * (1.0 + _clockPpm * 1e-6)
+                    : samplesPerLine;
+            }
 
-        double phaseNudge = Math.Clamp(alpha * clampedErr, -maxStep, maxStep);
-        _readCursor += phaseNudge;
-        _samplesPerLine = Math.Clamp(
-            _samplesPerLine + beta * clampedErr,
-            _nominalSamplesPerLine * 0.994,
-            _nominalSamplesPerLine * 1.006);
+            _telemetry?.Alignment(_activeMode, driftPpm, errorSamples / 12.0, missed, locked != 0);
+        }
     }
 
     private bool TryMeasureSegmentSubBinShift(int start, int length, int radius, out double shiftBins, out double peakCorr)

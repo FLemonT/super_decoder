@@ -56,6 +56,13 @@ internal static class UiStrings
     public static string StatusImporting(UiLanguage lang) => Pick(lang, "IMPORTING", "正在导入");
     public static string StatusError(UiLanguage lang) => Pick(lang, "ERROR", "异常");
     public static string StatusUnsupported(UiLanguage lang) => Pick(lang, "UNSUPPORTED", "不支持");
+    public static string StatusOffline(UiLanguage lang) => Pick(lang, "OFFLINE", "离线");
+    public static string OfflineNotice(UiLanguage lang) =>
+        Pick(lang, "Offline · no bridge connected", "离线 · 未连接桥接");
+    public static string TooltipOffline(UiLanguage lang) =>
+        Pick(lang,
+            "Reception bridge is not connected. You can still start receiving or import a file.",
+            "接收桥接尚未连接。仍可开始接收或导入文件。");
     public static string AutoSearching(UiLanguage lang) => Pick(lang, "Auto · Listening", "自动 · 监听识别中");
 
     public static string LevelShort(UiLanguage lang) => Pick(lang, "LVL", "电平");
@@ -91,12 +98,26 @@ internal static class UiStrings
         Pick(lang, "Optional notes (callsign, RST, QTH...)", "可选备注（呼号、信号报告、台站...）");
     public static string BtnSave(UiLanguage lang) => Pick(lang, "💾 Save Card", "💾 一键保存");
     public static string BtnOpenFolder(UiLanguage lang) => Pick(lang, "📁 Folder", "📁 目录");
+    public static string BtnArchive(UiLanguage lang) => Pick(lang, "📚 Archive", "📚 档案库");
+    public static string ArchiveAccessibleName(UiLanguage lang) =>
+        Pick(lang, "Reception archive", "接收档案库");
+    public static string TooltipArchive(UiLanguage lang) =>
+        Pick(lang, "Open saved reception archive", "打开已保存的接收档案库");
     public static string TooltipOpenFolder(UiLanguage lang, string dir) =>
         string.IsNullOrWhiteSpace(dir)
             ? Pick(lang, "Open saved cards directory", "打开保存卡片目录")
             : Pick(lang, $"Open folder: {dir}", $"打开目录: {dir}");
     public static string SaveReady(UiLanguage lang) => Pick(lang, "Ready", "可保存");
     public static string SaveUnavailable(UiLanguage lang) => Pick(lang, "Await decode", "等待结果");
+    public static string SaveNoAudio(UiLanguage lang) => Pick(lang, "No audio", "无音频");
+    public static string TooltipSaveNoAudio(UiLanguage lang) =>
+        Pick(lang,
+            "HTML + WAV needs recorded decoder audio. Wait for audio or choose HTML file or PNG.",
+            "HTML + WAV 需要已录制的解码音频。请等待音频，或选择 HTML 单文件 / PNG。");
+    public static string AudioUnavailableError(UiLanguage lang) =>
+        Pick(lang,
+            "No decoder audio is available for HTML + WAV export yet.",
+            "暂无可导出的解码音频，无法保存 HTML + WAV。");
     public static string SavedPrefix(UiLanguage lang, string fileName) =>
         Pick(lang, $"✓ {fileName}", $"✓ {fileName}");
 

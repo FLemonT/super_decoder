@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>1.1.0</Version>
+    <Version>2.0.0</Version>
+    <AssemblyName>SDRSharp.SuperDecoderConnector</AssemblyName>
+    <Product>Super Decoder Connector</Product>
   </PropertyGroup>
   <ItemGroup Condition="'$(UseVDK)'!='true'">
     <ProjectReference Include="../compat/Common/SDRSharp.Common.csproj" Private="false"/>
@@ -10,5 +12,5 @@
     <Reference Include="SDRSharp.Common" HintPath="../.local/vdk/vdk/lib/ref/SDRSharp.Common.dll" Private="false"/>
     <Reference Include="SDRSharp.Radio" HintPath="../.local/vdk/vdk/lib/ref/SDRSharp.Radio.dll" Private="false"/>
   </ItemGroup>
-  <ItemGroup><InternalsVisibleTo Include="Checks"/></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Checks"/><Compile Include="../shared/BridgeProtocol.cs" /></ItemGroup>
 </Project>

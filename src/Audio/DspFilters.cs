@@ -176,14 +176,12 @@ internal sealed class HalfBandDecimator
     private readonly float[] _pairs;
     private readonly int _center;
     private readonly int _tapLength;
-    private readonly bool _use19Tap;
     private readonly float[] _buf;
     private int _count;
     private bool _hasInput;
 
     public HalfBandDecimator(bool wideTransition)
     {
-        _use19Tap = wideTransition;
         _pairs = wideTransition ? Coeffs19 : Coeffs31;
         _center = (_pairs.Length * 2) - 1; // 9 for 19-tap, 15 for 31-tap
         _tapLength = (_center * 2) + 1;    // 19 or 31
@@ -208,8 +206,19 @@ internal sealed class HalfBandDecimator
             return 0;
         }
 
-        input.CopyTo(_buf.AsSpan(_count));
-        _count += input.Length;
+        if (_count < 0 || _count > _buf.Length || input.Length > _buf.Length - _count)
+        {
+            throw new ArgumentException("Input exceeds the half-band buffer capacity.", nameof(input));
+        }
+
+        int newCount = _count + input.Length;
+        if (output.Length < RequiredOutputCount(newCount))
+        {
+            throw new ArgumentException("Output span is too small for half-band processing.", nameof(output));
+        }
+
+        input.CopyTo(_buf.AsSpan(_count, input.Length));
+        _count = newCount;
         _hasInput = true;
         return Drain(output);
     }
@@ -225,71 +234,32 @@ internal sealed class HalfBandDecimator
             return 0;
         }
 
+        if (_count < 0 || _count > _buf.Length - _center)
+        {
+            throw new InvalidOperationException("Half-band buffer state is invalid.");
+        }
+
+        int newCount = _count + _center;
+        if (output.Length < RequiredOutputCount(newCount))
+        {
+            throw new ArgumentException("Output span is too small for half-band flush.", nameof(output));
+        }
+
         _buf.AsSpan(_count, _center).Clear();
-        _count += _center;
+        _count = newCount;
         int produced = Drain(output);
         Reset();
         return produced;
     }
 
+    private int RequiredOutputCount(int inputCount)
+    {
+        return inputCount >= _tapLength ? ((inputCount - _tapLength) >> 1) + 1 : 0;
+    }
+
     private int Drain(Span<float> output)
     {
-        int outIdx = 0;
-        int pos = 0;
-        int limit = _count - _tapLength;
-        float[] buf = _buf;
-
-        if (_use19Tap)
-        {
-            float[] c = _pairs;
-            float c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3], c4 = c[4];
-
-            while (pos <= limit)
-            {
-                int idx = pos + 9;
-                output[outIdx++] = (buf[idx] * 0.5f)
-                    + (c0 * (buf[idx - 1] + buf[idx + 1]))
-                    + (c1 * (buf[idx - 3] + buf[idx + 3]))
-                    + (c2 * (buf[idx - 5] + buf[idx + 5]))
-                    + (c3 * (buf[idx - 7] + buf[idx + 7]))
-                    + (c4 * (buf[idx - 9] + buf[idx + 9]));
-                pos += 2;
-            }
-        }
-        else
-        {
-            float[] c = _pairs;
-            float c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3];
-            float c4 = c[4], c5 = c[5], c6 = c[6], c7 = c[7];
-
-            while (pos <= limit)
-            {
-                int idx = pos + 15;
-                output[outIdx++] = (buf[idx] * 0.5f)
-                    + (c0 * (buf[idx - 1] + buf[idx + 1]))
-                    + (c1 * (buf[idx - 3] + buf[idx + 3]))
-                    + (c2 * (buf[idx - 5] + buf[idx + 5]))
-                    + (c3 * (buf[idx - 7] + buf[idx + 7]))
-                    + (c4 * (buf[idx - 9] + buf[idx + 9]))
-                    + (c5 * (buf[idx - 11] + buf[idx + 11]))
-                    + (c6 * (buf[idx - 13] + buf[idx + 13]))
-                    + (c7 * (buf[idx - 15] + buf[idx + 15]));
-                pos += 2;
-            }
-        }
-
-        if (pos > 0)
-        {
-            int rem = _count - pos;
-            if (rem > 0)
-            {
-                buf.AsSpan(pos, rem).CopyTo(buf);
-            }
-
-            _count = rem;
-        }
-
-        return outIdx;
+        return NativeAudio.HalfBandDrain(_pairs, _buf, ref _count, output);
     }
 
     private static float[] DesignHalfBandPairs(int pairCount, double kaiserBeta)
@@ -658,79 +628,28 @@ internal sealed class ResamplerPipeline
 
     private int DrainPolyphase(Span<float> output12k)
     {
-        int taps = _plan.TapsPerPhase;
-        int limit = _polyCount - taps;
-        if (limit < 0)
-        {
-            return 0;
-        }
-
-        int outIdx = 0;
-        int pos = 0;
-        ReadOnlySpan<float> coeffs = _plan.Coeffs;
-        ReadOnlySpan<float> buf = _polyBuf;
-
         if (_plan.IsExactRational)
         {
-            int phase = _phaseIndex;
-            int phaseCount = _plan.PhaseCount;
-            int baseAdv = _plan.BaseAdvance;
-            int phaseStep = _plan.PhaseStep;
-
-            while (pos <= limit)
-            {
-                ReadOnlySpan<float> row = coeffs.Slice(phase * taps, taps);
-                output12k[outIdx++] = DspMath.DotProduct(row, buf.Slice(pos, taps));
-
-                pos += baseAdv;
-                phase += phaseStep;
-                if (phase >= phaseCount)
-                {
-                    phase -= phaseCount;
-                    pos++;
-                }
-            }
-
-            _phaseIndex = phase;
-        }
-        else
-        {
-            double frac = _fracPos;
-            double ratio = _plan.Ratio;
-            int phaseCount = _plan.PhaseCount;
-
-            while (pos <= limit)
-            {
-                double scaled = frac * phaseCount;
-                int p = (int)scaled;
-                float alpha = (float)(scaled - p);
-
-                int rowOffset = p * taps;
-                ReadOnlySpan<float> window = buf.Slice(pos, taps);
-                float y0 = DspMath.DotProduct(coeffs.Slice(rowOffset, taps), window);
-                float y1 = DspMath.DotProduct(coeffs.Slice(rowOffset + taps, taps), window);
-                output12k[outIdx++] = y0 + (alpha * (y1 - y0));
-
-                frac += ratio;
-                int adv = (int)frac;
-                pos += adv;
-                frac -= adv;
-            }
-
-            _fracPos = frac;
+            return NativeAudio.PolyphaseExact(
+                _plan.Coeffs,
+                _polyBuf,
+                ref _polyCount,
+                ref _phaseIndex,
+                _plan.PhaseCount,
+                _plan.TapsPerPhase,
+                _plan.BaseAdvance,
+                _plan.PhaseStep,
+                output12k);
         }
 
-        if (pos > 0)
-        {
-            int rem = _polyCount - pos;
-            if (rem > 0)
-            {
-                _polyBuf.AsSpan(pos, rem).CopyTo(_polyBuf);
-            }
-
-            _polyCount = rem;
-        }
-
-        return outIdx;
+        return NativeAudio.PolyphaseInterpolated(
+            _plan.Coeffs,
+            _polyBuf,
+            ref _polyCount,
+            ref _fracPos,
+            _plan.PhaseCount,
+            _plan.TapsPerPhase,
+            _plan.Ratio,
+            output12k);
     }
 }

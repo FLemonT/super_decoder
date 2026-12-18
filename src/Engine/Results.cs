@@ -22,6 +22,12 @@ internal sealed class Results : ISink
     private const double LowerTierRecoveryConfidence = 0.75;
     private const double LowerTierRecoveryMargin = 0.20;
 
+    private const long SamplesPerSecond = 12000;
+    private const long OutputHoldSamples = 2 * SamplesPerSecond;
+    private const long OutputStaleSamples = 6 * SamplesPerSecond;
+    private const double OutputHalfLifeSamples = 8.0 * SamplesPerSecond;
+    private const double DetectionHalfLifeSamples = 20.0 * SamplesPerSecond;
+
     private static readonly int ModeCount = ComputeModeCount();
 
     private readonly object _gate = new();
@@ -30,9 +36,16 @@ internal sealed class Results : ISink
 
     // Flat per-mode candidate storage indexed by (int)Mode to avoid extra types and allocations.
     private readonly double[] _confidence = new double[ModeCount];
+    private readonly double[] _detection = new double[ModeCount];
+    private readonly long[] _detectTime = new long[ModeCount];
+    private readonly bool[] _hasDetection = new bool[ModeCount];
     private readonly double[] _peakOutputConfidence = new double[ModeCount];
+    private readonly long[] _peakTime = new long[ModeCount];
     private readonly long[] _lastOutput = new long[ModeCount];
+    private readonly int[] _meaningfulTextCount = new int[ModeCount];
     private long _sampleTime;
+    private Telemetry? _telemetry;
+    private double _minAutoConfidence = MinAutoLockConfidence;
 
     // Sample time also works for recordings played far faster than real time.
     internal void Advance(int count) => _sampleTime += count;
@@ -78,6 +91,17 @@ internal sealed class Results : ISink
         Array.Fill(_imageMaxY, -1);
     }
 
+    internal void Configure(Tuning? tuning, Telemetry? metrics)
+    {
+        lock (_gate)
+        {
+            _telemetry = metrics;
+            _minAutoConfidence = tuning is not null && double.IsFinite(tuning.MinConfidence)
+                ? Math.Clamp(tuning.MinConfidence, 0.0, 1.0)
+                : MinAutoLockConfidence;
+        }
+    }
+
     public void Detect(Mode mode, double confidence)
     {
         if (!AcceptsCallback(mode))
@@ -90,10 +114,13 @@ internal sealed class Results : ISink
 
         lock (_gate)
         {
-            _confidence[idx] = clamped;
-            if (HasOutputLocked(idx) && clamped > _peakOutputConfidence[idx])
+            _detection[idx] = clamped;
+            _hasDetection[idx] = true;
+            _detectTime[idx] = _sampleTime;
+            double effective = ConfidenceLocked(idx);
+            if (HasOutputLocked(idx))
             {
-                _peakOutputConfidence[idx] = clamped;
+                UpdatePeakLocked(idx, effective);
             }
 
             if (_requested == Mode.Auto)
@@ -133,14 +160,12 @@ internal sealed class Results : ISink
             _imageDirty[idx] = true;
             _cachedArgb[idx] = [];
 
-            if (_confidence[idx] > _peakOutputConfidence[idx])
-            {
-                _peakOutputConfidence[idx] = _confidence[idx];
-            }
+            double effective = ConfidenceLocked(idx);
+            UpdatePeakLocked(idx, effective);
 
             if (_requested == Mode.Auto && ShouldSwitchLocked(_activeMode, mode))
             {
-                _activeMode = mode;
+                SetActiveLocked(mode);
             }
         }
     }
@@ -163,14 +188,12 @@ internal sealed class Results : ISink
 
             if (HasOutputLocked(idx))
             {
-                if (_confidence[idx] > _peakOutputConfidence[idx])
-                {
-                    _peakOutputConfidence[idx] = _confidence[idx];
-                }
+                double effective = ConfidenceLocked(idx);
+                UpdatePeakLocked(idx, effective);
 
                 if (_requested == Mode.Auto && ShouldSwitchLocked(_activeMode, mode))
                 {
-                    _activeMode = mode;
+                    SetActiveLocked(mode);
                 }
             }
         }
@@ -216,7 +239,7 @@ internal sealed class Results : ISink
                 }
 
                 int idx = (int)activeMode;
-                confidence = _confidence[idx];
+                confidence = ConfidenceLocked(idx);
                 if (source == "SDR#" && _imageFullHeight[idx] > 0)
                     progress = _rowsReceived[idx] / (double)_imageFullHeight[idx];
                 text = GetOrCreateTextLocked(idx);
@@ -316,7 +339,7 @@ internal sealed class Results : ISink
         {
             if (ShouldSwitchLocked(_activeMode, updatedMode))
             {
-                _activeMode = updatedMode;
+                SetActiveLocked(updatedMode);
             }
             return;
         }
@@ -335,7 +358,7 @@ internal sealed class Results : ISink
             }
 
             int tier = GetPriorityTier(candidate);
-            double conf = _confidence[i];
+            double conf = ConfidenceLocked(i);
             if (tier > bestTier || (tier == bestTier && conf > bestConf))
             {
                 best = candidate;
@@ -344,7 +367,7 @@ internal sealed class Results : ISink
             }
         }
 
-        _activeMode = best;
+        SetActiveLocked(best);
     }
 
     private bool ShouldSwitchLocked(Mode current, Mode challenger)
@@ -360,18 +383,34 @@ internal sealed class Results : ISink
             return false;
         }
 
-        double cConf = _confidence[cIdx];
+        if (_sampleTime - _lastOutput[cIdx] > OutputStaleSamples)
+        {
+            return false;
+        }
+
+        double minConf = _minAutoConfidence;
+        double cConf = ConfidenceLocked(cIdx);
+        if (cConf < minConf)
+        {
+            return false;
+        }
+
         if (current == Mode.Auto)
         {
-            return cConf >= MinAutoLockConfidence;
+            return true;
         }
 
         int curIdx = (int)current;
-        if (_sampleTime - _lastOutput[cIdx] > 6 * 12000) return false;
-        if (_sampleTime - _lastOutput[curIdx] > 6 * 12000 && _lastOutput[cIdx] == _sampleTime)
-            return cConf >= StrongAutoSwitchConfidence;
-        double curConf = _confidence[curIdx];
-        double curPeak = _peakOutputConfidence[curIdx];
+        double strongConf = Math.Max(StrongAutoSwitchConfidence, minConf);
+        double curConf = ConfidenceLocked(curIdx);
+        double curPeak = PeakLocked(curIdx);
+
+        if (_sampleTime - _lastOutput[curIdx] > OutputStaleSamples)
+        {
+            // An old lock with no recent output must not permanently block a fresh decode.
+            return cConf >= strongConf;
+        }
+
         int cTier = GetPriorityTier(challenger);
         int curTier = GetPriorityTier(current);
 
@@ -379,22 +418,213 @@ internal sealed class Results : ISink
         {
             // Favor higher-priority protocols (CRC packet > SSTV > RTTY/BPSK/Fax > CW)
             // when backed by actual output and strong confidence.
-            return cConf >= StrongAutoSwitchConfidence ||
-                   (cConf >= MinAutoLockConfidence && curPeak < StrongAutoSwitchConfidence && cConf >= curPeak);
+            return cConf >= strongConf ||
+                   (cConf >= minConf && curPeak < strongConf && cConf >= curPeak);
         }
 
         if (cTier == curTier)
         {
             double incumbentStrength = Math.Max(curConf, curPeak * RetainedPeakFactor);
-            return cConf >= StrongAutoSwitchConfidence && cConf >= incumbentStrength + SameTierSwitchMargin;
+            return cConf >= strongConf && cConf >= incumbentStrength + SameTierSwitchMargin;
         }
 
         // Never allow a lower-tier decoder to overwrite an established good higher-tier decode;
         // only recover if the higher-tier lock was marginal and has faded away.
-        return curPeak < StrongAutoSwitchConfidence &&
+        double lowerRecovery = Math.Max(LowerTierRecoveryConfidence, minConf);
+        return curPeak < strongConf &&
                curConf < FadedIncumbentConfidence &&
-               cConf >= LowerTierRecoveryConfidence &&
+               cConf >= lowerRecovery &&
                cConf >= curPeak + LowerTierRecoveryMargin;
+    }
+
+    private void SetActiveLocked(Mode mode)
+    {
+        if (mode == _activeMode)
+        {
+            return;
+        }
+
+        int oldIdx = (int)_activeMode;
+        if ((uint)oldIdx < (uint)ModeCount)
+        {
+            // Release the old lock's retained evidence so it cannot keep blocking later candidates.
+            _peakOutputConfidence[oldIdx] = 0.0;
+            _peakTime[oldIdx] = 0;
+        }
+
+        _activeMode = mode;
+    }
+
+    private double ConfidenceLocked(int idx)
+    {
+        double raw = 0.0;
+        if (_hasDetection[idx])
+        {
+            long age = _sampleTime - _detectTime[idx];
+            if (age < 0)
+            {
+                age = 0;
+            }
+
+            double factor = age <= OutputHoldSamples
+                ? 1.0
+                : Math.Pow(0.5, (age - OutputHoldSamples) / DetectionHalfLifeSamples);
+            raw = _detection[idx] * factor;
+        }
+
+        double adjusted = raw;
+        if (raw > 0.0)
+        {
+            adjusted = Math.Clamp(raw + SpectralAdjustmentLocked((Mode)idx, raw), 0.0, 1.0);
+        }
+
+        double output = OutputEvidenceLocked(idx);
+        if (adjusted <= 0.0 && output <= 0.0)
+        {
+            _confidence[idx] = 0.0;
+            return 0.0;
+        }
+
+        double prior = FamilyPrior((Mode)idx);
+        double fused = 0.80 * adjusted + 0.15 * output + 0.05 * prior;
+        if (fused > adjusted)
+        {
+            // Fuse output evidence into marginal detections; keep established high-confidence estimates stable.
+            double ceiling = Math.Max(0.80, _minAutoConfidence + 0.20);
+            double weight;
+            if (adjusted >= ceiling)
+            {
+                weight = 0.0;
+            }
+            else if (adjusted <= ceiling - 0.20)
+            {
+                weight = 1.0;
+            }
+            else
+            {
+                weight = (ceiling - adjusted) / 0.20;
+            }
+
+            fused = adjusted + (fused - adjusted) * weight;
+        }
+        else
+        {
+            // Output evidence must not weaken an existing detection estimate.
+            fused = adjusted;
+        }
+
+        fused = Math.Clamp(fused, 0.0, 1.0);
+        _confidence[idx] = fused;
+        return fused;
+    }
+
+    private double SpectralAdjustmentLocked(Mode mode, double rawDetection)
+    {
+        Telemetry? telemetry = _telemetry;
+        if (telemetry is null || rawDetection <= 0.0)
+        {
+            return 0.0;
+        }
+
+        int family = GetFamilyIndex(mode);
+        if (family < 0 || !telemetry.TryGetFamilyScore(family, out double score))
+        {
+            return 0.0;
+        }
+
+        // Full influence for marginal detections; taper off for already-strong estimates.
+        double ceiling = Math.Max(0.85, _minAutoConfidence + 0.15);
+        double weight;
+        if (rawDetection >= ceiling)
+        {
+            weight = 0.0;
+        }
+        else if (rawDetection <= ceiling - 0.20)
+        {
+            weight = 1.0;
+        }
+        else
+        {
+            weight = (ceiling - rawDetection) / 0.20;
+        }
+
+        double delta = Math.Clamp((score - 0.5) * 0.25, -0.12, 0.12);
+        return delta * weight;
+    }
+
+    private double OutputEvidenceLocked(int idx)
+    {
+        bool hasText = _hasMeaningfulText[idx];
+        bool hasImage = _hasImage[idx];
+        if (!hasText && !hasImage)
+        {
+            return 0.0;
+        }
+
+        double content = 0.0;
+        if (hasText)
+        {
+            int chars = _meaningfulTextCount[idx];
+            content = Math.Min(1.0, 0.5 + chars / 64.0);
+        }
+
+        if (hasImage)
+        {
+            double coverage = 1.0;
+            int height = _imageFullHeight[idx];
+            if (height > 0)
+            {
+                int rows = Math.Max(_rowsReceived[idx], _imageMaxY[idx] + 1);
+                coverage = Math.Clamp(rows / (double)height, 0.0, 1.0);
+            }
+
+            double imageContent = 0.55 + 0.45 * coverage;
+            if (imageContent > content)
+            {
+                content = imageContent;
+            }
+        }
+
+        long age = _sampleTime - _lastOutput[idx];
+        if (age < 0)
+        {
+            age = 0;
+        }
+
+        double freshness = age <= OutputHoldSamples
+            ? 1.0
+            : Math.Pow(0.5, (age - OutputHoldSamples) / OutputHalfLifeSamples);
+        return content * freshness;
+    }
+
+    private void UpdatePeakLocked(int idx, double effectiveConfidence)
+    {
+        double retained = PeakLocked(idx);
+        if (effectiveConfidence > retained)
+        {
+            _peakOutputConfidence[idx] = effectiveConfidence;
+            _peakTime[idx] = _sampleTime;
+        }
+    }
+
+    private double PeakLocked(int idx)
+    {
+        double peak = _peakOutputConfidence[idx];
+        if (peak <= 0.0)
+        {
+            return 0.0;
+        }
+
+        long age = _sampleTime - _peakTime[idx];
+        if (age < 0)
+        {
+            age = 0;
+        }
+
+        double factor = age <= OutputHoldSamples
+            ? 1.0
+            : Math.Pow(0.5, (age - OutputHoldSamples) / OutputHalfLifeSamples);
+        return peak * factor;
     }
 
     private void WriteLineLocked(int idx, bool isFax, int y, int width, int height, ReadOnlySpan<int> argb)
@@ -484,16 +714,20 @@ internal sealed class Results : ISink
 
     private void AppendTextLocked(int idx, ReadOnlySpan<char> incoming)
     {
-        if (!_hasMeaningfulText[idx])
+        int meaningfulIncoming = 0;
+        for (int i = 0; i < incoming.Length; i++)
         {
-            for (int i = 0; i < incoming.Length; i++)
+            if (!char.IsWhiteSpace(incoming[i]))
             {
-                if (!char.IsWhiteSpace(incoming[i]))
-                {
-                    _hasMeaningfulText[idx] = true;
-                    break;
-                }
+                meaningfulIncoming++;
             }
+        }
+
+        if (meaningfulIncoming > 0)
+        {
+            _hasMeaningfulText[idx] = true;
+            int total = _meaningfulTextCount[idx] + Math.Min(meaningfulIncoming, MaxTextChars);
+            _meaningfulTextCount[idx] = total > MaxTextChars ? MaxTextChars : total;
         }
 
         char[] buf = _textRing[idx];
@@ -656,6 +890,31 @@ internal sealed class Results : ISink
 
         Mode.CW => 1,
         _ => 0
+    };
+
+    // Matches the classifier family order: SSTV, WEFAX, CW, RTTY, BPSK, AX25, DTMF.
+    private static int GetFamilyIndex(Mode mode)
+    {
+        if (mode is >= Mode.Martin1 and <= Mode.PD290) return 0;
+        if (mode is >= Mode.Fax60 and <= Mode.Fax240) return 1;
+        if (mode == Mode.CW) return 2;
+        if (mode is >= Mode.Rtty45 and <= Mode.Rtty75) return 3;
+        if (mode is Mode.Bpsk31 or Mode.Bpsk63) return 4;
+        if (mode == Mode.Ax25) return 5;
+        if (mode == Mode.Dtmf) return 6;
+        return -1;
+    }
+
+    private static double FamilyPrior(Mode mode) => GetFamilyIndex(mode) switch
+    {
+        0 => 0.55,
+        1 => 0.50,
+        2 => 0.45,
+        3 => 0.55,
+        4 => 0.55,
+        5 => 0.65,
+        6 => 0.50,
+        _ => 0.50
     };
 
     private static int ComputeModeCount()

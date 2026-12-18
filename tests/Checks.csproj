@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../src/SDRSharp.SuperDecoder.csproj"/>
+    <ProjectReference Include="../src/SuperDecoder.csproj"/>
+    <ProjectReference Include="../bridge/SDRSharp.SuperDecoder.csproj" Aliases="Bridge"/>
     <ProjectReference Include="../compat/Common/SDRSharp.Common.csproj"/>
   </ItemGroup>
 </Project>

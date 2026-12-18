@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using SuperDecoder;
 
 internal static class Program
@@ -162,8 +163,14 @@ internal static class Program
     }
 
     [STAThread]
-    public static int Main()
+    public static int Main(string[] args)
     {
+        if (args is ["--send"]) return V2Checks.Feed();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        string native = Path.GetFullPath(Path.Combine(".local","native",
+            "win-"+ RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(),"SuperDecoder.Dsp.dll"));
+        NativeLibrary.SetDllImportResolver(typeof(Bank).Assembly,(name,_,_) =>
+            name.StartsWith("SuperDecoder.Dsp", StringComparison.OrdinalIgnoreCase) ? NativeLibrary.Load(native) : IntPtr.Zero);
         string folder=Directory.CreateTempSubdirectory("superdecoder-").FullName;
         try
         {
@@ -171,6 +178,10 @@ internal static class Program
             Digital();
             Storage(folder);
             Inputs.Run(folder,Check);
+            V2Checks.Run(Check);
+            PanelPreview.ReleaseChecks(Check);
+            V2FeatureChecks.Run(Check);
+            Check(MorseSweep.Run() > 24,"CW speed and pitch sweep improves over v1.1 baseline");
             Bench();
         }
         finally { Directory.Delete(folder,true); }
