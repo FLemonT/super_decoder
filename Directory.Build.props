@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework Condition="'$(UseVDK)'!='true'">net8.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(UseVDK)'=='true'">net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>12</LangVersion>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <NuGetAudit>false</NuGetAudit>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>

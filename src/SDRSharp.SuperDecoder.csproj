@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup Condition="'$(UseVDK)'!='true'">
+    <ProjectReference Include="../compat/Common/SDRSharp.Common.csproj" Private="false"/>
+    <ProjectReference Include="../compat/Radio/SDRSharp.Radio.csproj" Private="false"/>
+  </ItemGroup>
+  <ItemGroup Condition="'$(UseVDK)'=='true'">
+    <Reference Include="SDRSharp.Common" HintPath="../.local/vdk/vdk/lib/ref/SDRSharp.Common.dll" Private="false"/>
+    <Reference Include="SDRSharp.Radio" HintPath="../.local/vdk/vdk/lib/ref/SDRSharp.Radio.dll" Private="false"/>
+  </ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Checks"/></ItemGroup>
+</Project>
