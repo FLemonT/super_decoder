@@ -553,6 +553,8 @@ internal sealed class DiagnosticsPanel : Control
 
             case Mode.Bpsk31:
             case Mode.Bpsk63:
+            case Mode.Bpsk125:
+            case Mode.Bpsk250:
             case Mode.BpskAuto:
                 title = UiStrings.Pick(_lang, "PSK DECODER", "PSK 解码");
                 badge = "BPSK";
@@ -562,6 +564,17 @@ internal sealed class DiagnosticsPanel : Control
                     _lang,
                     "Listening for BPSK carrier (center ~1000 Hz)",
                     "正在监听 BPSK 载波（中心约 1000 Hz）");
+                return true;
+
+            case Mode.Navtex:
+                title = UiStrings.Pick(_lang, "NAVTEX · SITOR-B", "NAVTEX 海事电传");
+                badge = "CCIR 476";
+                badgeFg = _theme.Accent;
+                badgeBg = _theme.AccentSoft;
+                hint = UiStrings.Pick(
+                    _lang,
+                    "Listening for 100 Bd 170 Hz FSK at 1615 / 1785 Hz",
+                    "正在监听 1615 / 1785 Hz、100 波特、170 Hz FSK");
                 return true;
 
             case Mode.Ax25:

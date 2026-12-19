@@ -91,7 +91,7 @@ internal sealed class ImageAcquisition
         _fallbackDecoder?.Flush();
     }
 
-    private void Retire()
+    internal void Retire()
     {
         if (_retired)
         {

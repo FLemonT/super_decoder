@@ -1,0 +1,35 @@
+MIT License
+
+Copyright (c) 2026 FLemonT
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+Scope Note / 适用范围说明:
+This MIT License applies solely to the original source code and documentation
+of Super Decoder authored by the project contributors. Third-party open-source
+components and bundled runtimes remain governed by their respective licenses;
+no third-party component is relicensed. See THIRD_PARTY_NOTICES.md and
+third_party/NOTICE.txt for full third-party attributions, license texts, and
+local patch notes.
+
+本 MIT 许可证仅适用于 Super Decoder 项目原创源码与文档。第三方开源组件及随附
+运行时仍适用各自原有许可证，本项目不对任何第三方组件重新授权。完整的第三方归属、
+许可证原文与本地修改说明请见 THIRD_PARTY_NOTICES.md 与 third_party/NOTICE.txt。

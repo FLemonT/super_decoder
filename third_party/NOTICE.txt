@@ -1,12 +1,13 @@
 THIRD-PARTY NOTICES AND LICENSES
-Super Decoder v2.1.0
+Super Decoder v2.2.0
 ======================================================================
 
 Super Decoder is distributed with the following third-party open-source
 components. The complete corresponding license texts and modification notes
 are included in the source tree under third_party/ and in the application
-package under App/licenses/. All third-party components are used under
-their respective licenses; no third-party component is relicensed.
+package under App/ (App/LICENSE, App/THIRD_PARTY_NOTICES.md, App/NOTICE.txt,
+and App/licenses/). All third-party components are used under their
+respective licenses; no third-party component is relicensed.
 
 ----------------------------------------------------------------------
 1. ft8_lib
@@ -41,6 +42,7 @@ Source:         https://github.com/mborgerding/kissfft
 Version:        Vendored via kgoba/ft8_lib commit
                 9fec6ca39886edbf96f4f5e71edc76da5074e871
 Copyright:      Copyright (c) 2003-2010, Mark Borgerding. All rights reserved.
+                (kiss_fftr.c and kiss_fftr.h: Copyright (c) 2003-2004.)
 License:        BSD 3-Clause "New" or "Revised" License
                 (SPDX-License-Identifier: BSD-3-Clause)
 Vendored path:  third_party/ft8_lib/fft/
@@ -57,15 +59,80 @@ name of the copyright holder or contributors may not be used to endorse
 or promote derived products without specific prior written permission.
 
 ----------------------------------------------------------------------
-3. Other components and warranty disclaimer
+3. Bundled Runtime & Build Toolchain Notes
+----------------------------------------------------------------------
+Component:      .NET 8 Runtime and Windows Desktop Runtime
+Source:         https://github.com/dotnet/runtime
+                https://github.com/dotnet/windowsdesktop
+Copyright:      Copyright (c) .NET Foundation and Contributors
+License:        MIT License (SPDX-License-Identifier: MIT)
+Notes:          Bundled into Windows release packages via
+                "dotnet publish --self-contained true". No third-party
+                NuGet packages are referenced by repository .csproj files.
+
+Toolchain & Runtime: Zig 0.14.1 and MinGW-w64 (bundled with Zig)
+                SuperDecoder.Ftx.dll is compiled by build-native.ps1 using
+                "zig cc -shared -target *-windows-gnu" with Zig 0.14.1.
+
+  Zig 0.14.1
+  Copyright:    Copyright (c) Zig contributors
+  License:      MIT License (Expat) (SPDX-License-Identifier: MIT)
+  Source text:  .local/zig-x86_64-windows-0.14.1/LICENSE
+
+  MinGW-w64 runtime / headers (bundled in Zig lib/libc/mingw/)
+  Copyright:    Copyright (c) 2009 - 2013 by the mingw-w64 project
+  License:      Zope Public License (ZPL) Version 2.1, with exception of
+                certain parts prominently marked as being in the Public
+                Domain, BSD, or LGPL.
+  Source text:  .local/zig-x86_64-windows-0.14.1/lib/libc/mingw/COPYING
+
+  MinGW-w64 ZPL 2.1 Conditions and Disclaimer:
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are met:
+    1. Redistributions in source code must retain the accompanying copyright
+       notice, this list of conditions, and the following disclaimer.
+    2. Redistributions in binary form must reproduce the accompanying
+       copyright notice, this list of conditions and the following disclaimer
+       in the documentation and/or other materials provided with the
+       distribution.
+    3. Names of the copyright holders must not be used to endorse or promote
+       products derived from this software without prior written permission
+       from the copyright holders.
+    4. The right to distribute this software or to use it for any purpose does
+       not give you the right to use Servicemarks (sm) or Trademarks (tm) of
+       the copyright holders. Use of them is covered by separate agreement
+       with the copyright holders.
+    5. If any files are modified, you must cause the modified files to carry
+       prominent notices stating that you changed the files and the date of
+       any change.
+  Disclaimer: THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS''
+  AND ANY EXPRESSED OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+  THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+  PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE
+  FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+  SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+  CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+  LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+  OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+  SUCH DAMAGE.
+
+----------------------------------------------------------------------
+4. Original Code, Acknowledgements, Compat Stubs and Warranty Disclaimer
 ----------------------------------------------------------------------
 The remaining Super Decoder source code (including the managed
-application and the freestanding DSP library SuperDecoder.Dsp.dll) is
-original project code unless otherwise stated in the file. The SDRSharp
-compatibility assemblies under compat/ are minimal compile-time interface
-stubs for interoperability and are not copied from or distributed as SDR#
-or other third-party binaries. No GPL, LGPL, AGPL or other copyleft
-source code is included in this distribution.
+application, CW, RadioFax, NAVTEX/SITOR-B, BPSK125/250 decoders, and the
+freestanding DSP library SuperDecoder.Dsp.dll) is licensed under the MIT
+License (Copyright (c) 2026 FLemonT); see LICENSE in the source tree
+(packaged as App/LICENSE).
+Acknowledgement: the CW decoder implementation (src/Digital/CwDecoder.cs)
+was inspired by Maverick's project (no exact project URL or license is
+recorded in this repository).
+The SDRSharp compatibility assemblies under compat/ are minimal compile-
+time interface stubs (Private="false") and are excluded from App/. Based
+on a source-tree scan, no GPL, LGPL, AGPL, MPL or Apache-2.0 source
+headers were found in this repository. This notice is not legal advice
+or a legal guarantee.
 
 THE THIRD-PARTY SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
 KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
@@ -73,4 +140,8 @@ MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 THE FULL DISCLAIMER AND CONDITIONS FOR EACH COMPONENT ARE IN THE LICENSE
 FILES LISTED ABOVE.
 
-For build and usage details see docs/open-source.md in the source tree.
+For bilingual provenance details and build notes see THIRD_PARTY_NOTICES.md
+(packaged as App/THIRD_PARTY_NOTICES.md) and docs/open-source.md in the
+source tree.
+双语来源与合规说明请见 THIRD_PARTY_NOTICES.md（打包路径 App/THIRD_PARTY_NOTICES.md）
+与源码仓库中的 docs/open-source.md。

@@ -31,7 +31,7 @@ internal sealed class Results : ISink
     private static readonly int ModeCount = ComputeModeCount();
 
     private readonly object _gate = new();
-    private readonly Mode _requested;
+    private int _requested;
     private Mode _activeMode;
 
     // Flat per-mode candidate storage indexed by (int)Mode to avoid extra types and allocations.
@@ -86,7 +86,7 @@ internal sealed class Results : ISink
         }
 
         Mode normalized = ModeRules.ForResults(requested);
-        _requested = normalized;
+        _requested = (int)normalized;
         _activeMode = normalized;
 
         Array.Fill(_textRing, Array.Empty<char>());
@@ -104,6 +104,36 @@ internal sealed class Results : ISink
             _minAutoConfidence = tuning is not null && double.IsFinite(tuning.MinConfidence)
                 ? Math.Clamp(tuning.MinConfidence, 0.0, 1.0)
                 : MinAutoLockConfidence;
+        }
+    }
+
+    internal bool LockTo(Mode target)
+    {
+        if (!Enum.IsDefined(target) ||
+            target == Mode.Auto ||
+            target == Mode.LiveDigitalTv ||
+            ModeRules.IsFamily(target) ||
+            ModeRules.IsTv(target))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            Mode requested = (Mode)_requested;
+            if (requested == target)
+            {
+                return true;
+            }
+
+            if (requested != Mode.Auto || _activeMode != target)
+            {
+                return false;
+            }
+
+            Volatile.Write(ref _requested, (int)target);
+            _activeMode = target;
+            return true;
         }
     }
 
@@ -128,7 +158,7 @@ internal sealed class Results : ISink
                 UpdatePeakLocked(idx, effective);
             }
 
-            if (_requested == Mode.Auto)
+            if ((Mode)_requested == Mode.Auto)
             {
                 EvaluateAutoOnDetectLocked(mode);
             }
@@ -172,7 +202,7 @@ internal sealed class Results : ISink
             double effective = ConfidenceLocked(idx);
             UpdatePeakLocked(idx, effective);
 
-            if (_requested == Mode.Auto && ShouldSwitchLocked(_activeMode, mode))
+            if ((Mode)_requested == Mode.Auto && ShouldSwitchLocked(_activeMode, mode))
             {
                 SetActiveLocked(mode);
             }
@@ -380,7 +410,7 @@ internal sealed class Results : ISink
                 double effective = ConfidenceLocked(idx);
                 UpdatePeakLocked(idx, effective);
 
-                if (_requested == Mode.Auto && ShouldSwitchLocked(_activeMode, mode))
+                if ((Mode)Volatile.Read(ref _requested) == Mode.Auto && ShouldSwitchLocked(_activeMode, mode))
                 {
                     SetActiveLocked(mode);
                 }
@@ -533,7 +563,8 @@ internal sealed class Results : ISink
             return false;
         }
 
-        return _requested == Mode.Auto || mode == _requested;
+        Mode requested = (Mode)Volatile.Read(ref _requested);
+        return requested == Mode.Auto || mode == requested;
     }
 
     private bool HasOutputLocked(int idx) => _hasImage[idx] || _hasMeaningfulText[idx];
@@ -1176,7 +1207,7 @@ internal sealed class Results : ISink
         };
     }
 
-    // Priority hierarchy: CRC packet (4) > SSTV (3) > RTTY / BPSK / Fax (2) > CW (1).
+    // Priority hierarchy: CRC packet (4) > SSTV / NAVTEX (3) > RTTY / BPSK / Fax (2) > CW (1).
     private static int GetPriorityTier(Mode mode) => mode switch
     {
         Mode.Ax25 => 4,
@@ -1185,10 +1216,11 @@ internal sealed class Results : ISink
         Mode.Scottie1 or Mode.Scottie2 or Mode.ScottieDx or
         Mode.Robot36 or Mode.Robot72 or
         Mode.PD50 or Mode.PD90 or Mode.PD120 or Mode.PD160 or
-        Mode.PD180 or Mode.PD240 or Mode.PD290 => 3,
+        Mode.PD180 or Mode.PD240 or Mode.PD290 or
+        Mode.Navtex => 3,
 
         Mode.Rtty45 or Mode.Rtty50 or Mode.Rtty75 or
-        Mode.Bpsk31 or Mode.Bpsk63 or
+        Mode.Bpsk31 or Mode.Bpsk63 or Mode.Bpsk125 or Mode.Bpsk250 or
         Mode.Fax60 or Mode.Fax90 or Mode.Fax120 or Mode.Fax240 or
         Mode.Dtmf or Mode.LiveDigitalTv => 2,
 
@@ -1197,13 +1229,14 @@ internal sealed class Results : ISink
     };
 
     // Matches the classifier family order: SSTV, WEFAX, CW, RTTY, BPSK, AX25, DTMF.
+    // NAVTEX shares the RTTY 170 Hz FSK spectral family hint; BPSK125/250 share BPSK.
     private static int GetFamilyIndex(Mode mode)
     {
         if (mode is >= Mode.Martin1 and <= Mode.PD290) return 0;
         if (mode is >= Mode.Fax60 and <= Mode.Fax240) return 1;
         if (mode == Mode.CW) return 2;
-        if (mode is >= Mode.Rtty45 and <= Mode.Rtty75) return 3;
-        if (mode is Mode.Bpsk31 or Mode.Bpsk63) return 4;
+        if (mode is >= Mode.Rtty45 and <= Mode.Rtty75 || mode == Mode.Navtex) return 3;
+        if (mode is >= Mode.Bpsk31 and <= Mode.Bpsk250) return 4;
         if (mode == Mode.Ax25) return 5;
         if (mode == Mode.Dtmf) return 6;
         return -1;

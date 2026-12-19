@@ -15,7 +15,12 @@ internal sealed class Receiver : IReceiver, IDisposable
 {
     private sealed class Session
     {
-        internal readonly Mode Mode;
+        private int _mode;
+        internal Mode Mode
+        {
+            get => (Mode)Volatile.Read(ref _mode);
+            set => Volatile.Write(ref _mode, (int)value);
+        }
         internal readonly Quality Quality;
         internal readonly Tuning Settings;
         internal readonly long Frequency;
@@ -46,7 +51,7 @@ internal sealed class Receiver : IReceiver, IDisposable
                          long source = 0, bool hasMetadata = false, long lastSequence = 0, long lastDrops = 0,
                          long bridgeDrops = 0, long drops = 0, bool paused = false, Bank? seedBank = null)
         {
-            Mode = mode;
+            _mode = (int)mode;
             Quality = quality;
             Frequency = frequency;
             Detector = detector;
@@ -416,6 +421,56 @@ internal sealed class Receiver : IReceiver, IDisposable
             return true;
         bool iq = kind is InputKind.IQ8Fm or InputKind.IQ16Fm or InputKind.IQFloatFm or InputKind.IQ16Usb or InputKind.IQ16Lsb;
         return sampleRate >= 8000 && sampleRate <= (iq ? 2_400_000 : 384_000);
+    }
+
+    private static bool MatchesFamily(Mode familyMode, Mode target) => familyMode switch
+    {
+        Mode.SstvAuto => target is >= Mode.Martin1 and <= Mode.PD290,
+        Mode.FaxAuto => target is >= Mode.Fax60 and <= Mode.Fax240,
+        Mode.RttyAuto => target is >= Mode.Rtty45 and <= Mode.Rtty75,
+        Mode.BpskAuto => target is >= Mode.Bpsk31 and <= Mode.Bpsk250,
+        _ => false
+    };
+
+    public bool LockMode(Mode target)
+    {
+        if (!Enum.IsDefined(target) ||
+            target == Mode.Auto ||
+            target == Mode.LiveDigitalTv ||
+            ModeRules.IsFamily(target) ||
+            ModeRules.IsTv(target))
+        {
+            return false;
+        }
+
+        lock (gate)
+        {
+            if (stopping) return false;
+            Session s = current;
+            if (ModeRules.IsTv(s.Mode)) return false;
+
+            if (this.mode != Mode.Auto &&
+                (!ModeRules.IsFamily(this.mode) || !MatchesFamily(this.mode, target)))
+            {
+                return false;
+            }
+
+            Bank? bank = s.Bank;
+            if (bank?.IsProvisional == true)
+            {
+                return false;
+            }
+
+            if (!s.Results.LockTo(target))
+            {
+                return false;
+            }
+
+            bank?.LockTo(target);
+            s.Mode = target;
+            this.mode = target;
+            return true;
+        }
     }
 
     public void SetOptions(Mode mode, Quality quality)

@@ -1,6 +1,6 @@
-# 架构说明（v2.1.0）
+# 架构说明（v2.2.0）
 
-[简体中文 README](../README.md) · [English guide](English.md) · [SDB2 管道协议](protocol.md) · [验证记录](validation.md)
+[简体中文 README](../README.md) · [English guide](English.md) · [SDB2 管道协议](protocol.md) · [开源声明](open-source.md) · [验证记录](validation.md)
 
 ## 设计边界
 
@@ -64,11 +64,11 @@ Super Decoder 应用（独立进程，.NET 8 WinForms 自包含）       ▼
 
 ## 模式族、自由扫描与快捷工具
 
-- `Contracts.cs` 的 `Mode` 新增 `SstvAuto`、`FaxAuto`、`RttyAuto`、`BpskAuto` 四个族自动模式和 `Ft8`、`Ft4`、`AnalogTv`、`Tv625`、`Tv525`。`ModeRules` 集中定义 TV 判定、族判定、`ForResults` 归一化，以及“仅图像/文本模式可保存卡片”的显式白名单。
-- UI 使用“类别 + 子模式/参数”两个下拉框：选择类别立即 `SetOptions` 到该类别的默认自动模式；子模式可固定具体参数。切换清空当前缓冲。
-- `Bank` 只实例化所选族/模式的解码器。`RttyAuto` 与 `BpskAuto` 只接受本族回调，互不串扰；FT8/FT4 仅在手动选择时实例化 `FtxDecoder`。
+- `Contracts.cs` 的 `Mode` 包含 `SstvAuto`、`FaxAuto`、`RttyAuto`、`BpskAuto` 四个族自动模式，以及 `Bpsk125`、`Bpsk250`、`Navtex`、`Ft8`、`Ft4`、`AnalogTv`、`Tv625`、`Tv525` 等具体模式。`ModeRules` 集中定义 TV 判定、族判定、`ForResults` 归一化，以及“仅图像/文本模式可保存卡片”的显式白名单（NAVTEX 与 BPSK125/250 属于可保存文本模式）。
+- UI 使用“类别 + 子模式/参数”两个下拉框：选择类别立即 `SetOptions` 到该类别的默认自动模式；子模式可固定具体参数（BPSK 族含 Auto/31/63/125/250，NAVTEX 为独立类别）。切换清空当前缓冲。全局 Auto 或族自动识别出具体模式后，接收控制卡片显示锁定按钮；点击后同步更新类别/子模式下拉框并 `SetOptions` 到该具体模式，避免后续自动切换。
+- `Bank` 只实例化所选族/模式的解码器。`RttyAuto` 与 `BpskAuto` 只接受本族回调，互不串扰；`NavtexDecoder` 在 `Mode.Auto` 或 `Mode.Navtex` 时实例化；FT8/FT4 仅在手动选择时实例化 `FtxDecoder`。
 - `ImageAcquisition` 为 `FaxAuto`、`SstvAuto` 和固定 SSTV 模式提供独立暂定预览通道：默认 `ImmediateImage=true` 时，`FaxAuto` 以 120 LPM 自由扫描，SSTV 以 Martin 1（或所选固定模式）`freeRun` 扫描；主解码器确认图像且满足置信度门限后停用暂定通道，显示正式结果。高 `MinConfidence` 下不会过早切到空白。
-- 固定 RadioFax 模式由 `FaxDecoder` 直接自由扫描；`AnalogTvDecoder` 在无同步时也生成自由扫描光栅（标为 `Provisional`）。
+- 固定 RadioFax 模式由 `FaxDecoder` 直接自由扫描；`AnalogTvDecoder` 在无同步时也生成自由扫描光栅（标为 `Provisional`）。原生 `sd_fax_align_update`（`native/timing.c`）按分块中位数估计行周期偏差，块末只更新一次周期与残余相位，配合 `FaxDecoder.FractionalCorrelation` 的多四分量子像素相关和慢速页边修正，消除逐行抖动与长页斜率；Manual 在 `ClockPpm=0` 时自动估计斜率、初始捕获后固定相位。
 - `Results` 负责 Fax/SSTV 的 `QuickCrop` 与 Fax 的 `QuickAlignFax`：裁剪/对齐通过复制或压缩缓冲保持旧快照不可变、递增 `ImageRevision`，并支持重复裁剪、对齐后继续流式写入、清空后同页续写和新页/新帧重置。`FaxImageAnalyzer.TryFindBlackBarStart` 在像素域定位稳定的全高黑边条并拒绝模糊/重复/倾斜/局部暗块。
 - `LiveViewerControl` 隐藏 TV 模式下的裁剪/对齐工具；仅 RadioFax 显示 Quick Align。RadioFax 的 Quick Crop 支持右键或标签输入相对秒数并吸附到扫描行。
 
@@ -106,7 +106,7 @@ Super Decoder 应用（独立进程，.NET 8 WinForms 自包含）       ▼
 
 - **调谐和检波由 SDR# 决定**：应用只处理 SDR# 输出的已检波音频、窄带 I/Q 或宽频 RawIQ。调错频率、检波方式不合适、目标音调落在通带外、信号过弱、同频干扰、语音或持续载波、片段过短，都可能导致无法锁定、漏报或错误候选。应用不能替用户修正 SDR# 的调谐、滤波器或带宽设置。
 - **自动识别是启发式仲裁**：自动和族自动模式比较候选解码器得分，分数不是概率保证，缺少可靠证据时停留在搜索状态是正常行为；图像模式仍可显示自由扫描暂定预览。
-- **CW/RTTY/BPSK 条件**：需要基本正确的调谐；CW 支持自动音调和速度跟踪、长静默后重新获取新音调，以及低增益信号；手工音高/WPM 可减少搜索。
+- **CW/RTTY/BPSK/NAVTEX 条件**：需要基本正确的调谐；CW 支持自动音调和速度跟踪、长静默后重新获取新音调，以及低增益信号；手工音高/WPM 可减少搜索。BPSK 支持 31.25/62.5/125/250 Bd。NAVTEX 使用 100 Bd、170 Hz FSK（mark 1615 Hz / space 1785 Hz）、CCIR 476 恒比码与 DX/RX 时间分集；接收器通过双音匹配滤波、符号时钟跟踪、相位前导与 `ZCZC`/`NNNN` 帧结构解码，并搜索约 ±220 Hz 的音频中心偏差。
 - **FT8/FT4 条件**：使用 12 kHz 单声道音频；解码器以滚动窗口每 1.5 秒（FT8）/0.72 秒（FT4）搜索，容忍任意起始偏移，输出前必须通过 LDPC 与 CRC 校验并做文本解包；重复重叠窗口去重，下一完整时段可重复输出。`Eco/Balanced/Detail` 对应递增的时间/频率过采样、候选数和 LDPC 迭代次数，Detail CPU 开销更高。
 - **模拟电视条件**：单色复合视频，仅 PAL 625/50 与 NTSC 525/59.94；宽频输入需 SDR# `RawIQ` 1–12 MS/s 或同范围原始 I/Q/复合视频文件。默认按负调制 AM 包络解调；`TvFm` 切换为 FM 鉴频，`TvInvert` 反转极性。不提供彩色解码、伴音或数字电视；实时帧与文件结果均不能保存为卡片。
 - **RAW 不是宽带扫描**：窄带 RAW 只覆盖 SDR# 当前调谐并抽取的信道；宽频 TV 管道只覆盖中心频率附近约 6–8 MHz 的 1–12 MS/s 流，不是全频段扫描器。
@@ -164,5 +164,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Arch all
 - [installer/Install.ps1](../installer/Install.ps1)：安装、升级回滚和卸载规则。
 - [build.ps1](../build.ps1)：原生构建、托管构建、检查、自包含发布和打包流程。
 - [src/Professional.cs](../src/Professional.cs)：`Tuning` 与 `Diagnostics` 定义。
+- [docs/open-source.md](open-source.md)：开源声明、许可证原文位置与本地补丁说明。
 - [third_party/NOTICE.txt](../third_party/NOTICE.txt) 与 [third_party/ft8_lib/PATCHES.md](../third_party/ft8_lib/PATCHES.md)：第三方许可与本地补丁。
 - [docs/English.md](English.md) 与 [README.md](../README.md)：用户安装、模式、设置与卡片说明。

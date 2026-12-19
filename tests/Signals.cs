@@ -106,6 +106,98 @@ internal sealed class Signals(double stretch = 1, double noise = .01, int rate =
             Tone(2250,.15*line); Tone(2010+i*4,.24*line); Tone(2300,.245*line);
         }
     }
+    public void Navtex(string text, int phasingPairs = 8, double offsetHz = 0, int damageSlot = -1, int damageBit = 0)
+    {
+        const string phasing1 = "0000111";
+        const string phasing2 = "1001100";
+        var letters = new Dictionary<char, string>
+        {
+            ['A'] = "0001110", ['B'] = "1011000", ['C'] = "0100011", ['D'] = "0011010",
+            ['E'] = "1001010", ['F'] = "0010011", ['G'] = "0101001", ['H'] = "0110100",
+            ['I'] = "0100110", ['J'] = "0001011", ['K'] = "1000011", ['L'] = "0101100",
+            ['M'] = "0110001", ['N'] = "0110010", ['O'] = "0111000", ['P'] = "0100101",
+            ['Q'] = "1000101", ['R'] = "0101010", ['S'] = "0010110", ['T'] = "1101000",
+            ['U'] = "1000110", ['V'] = "1100001", ['W'] = "0001101", ['X'] = "1010001",
+            ['Y'] = "0010101", ['Z'] = "0011100"
+        };
+        var figures = new Dictionary<char, string>
+        {
+            ['-'] = "0001110", ['?'] = "1011000", [':'] = "0100011", ['3'] = "1001010",
+            ['8'] = "0100110", ['('] = "1000011", [')'] = "0101100", ['.'] = "0110001",
+            [','] = "0110010", ['9'] = "0111000", ['0'] = "0100101", ['1'] = "1000101",
+            ['4'] = "0101010", ['\''] = "0010110", ['5'] = "1101000", ['7'] = "1000110",
+            ['='] = "1100001", ['2'] = "0001101", ['/'] = "1010001", ['6'] = "0010101",
+            ['+'] = "0011100"
+        };
+        const string ltrs = "1010010", figs = "1001001", space = "1100010";
+        const string cr = "1110000", lf = "1100100";
+        var traffic = new List<string>();
+        bool figMode = false;
+        traffic.Add(ltrs);
+        foreach (char raw in text.ToUpperInvariant())
+        {
+            if (raw == '\n') { traffic.Add(cr); traffic.Add(lf); continue; }
+            if (raw == ' ') { traffic.Add(space); continue; }
+            if (letters.TryGetValue(raw, out string? lc))
+            {
+                if (figMode) { traffic.Add(ltrs); figMode = false; }
+                traffic.Add(lc);
+            }
+            else if (figures.TryGetValue(raw, out string? fc))
+            {
+                if (!figMode) { traffic.Add(figs); figMode = true; }
+                traffic.Add(fc);
+            }
+        }
+
+        var dx = new List<string>();
+        for (int i = 0; i < phasingPairs; i++) dx.Add(phasing2);
+        dx.AddRange(traffic);
+        dx.Add(phasing1); dx.Add(phasing1); dx.Add(phasing1);
+
+        var slots = new List<string>();
+        for (int k = 0; k < dx.Count; k++)
+        {
+            slots.Add(dx[k]);
+            string rx = k >= 2 ? dx[k - 2] : phasing1;
+            if (rx == phasing2) rx = phasing1;
+            slots.Add(rx);
+        }
+
+        if (damageSlot >= 0 && damageSlot < slots.Count)
+        {
+            var chars = slots[damageSlot].ToCharArray();
+            int bitIndex = Math.Clamp(damageBit, 0, 6);
+            chars[bitIndex] = chars[bitIndex] == '1' ? '0' : '1';
+            slots[damageSlot] = new string(chars);
+        }
+
+        foreach (string word in slots)
+        foreach (char bit in word)
+            Tone((bit == '1' ? 1615.0 : 1785.0) + offsetHz, 10.0);
+    }
+    public void FaxRaster(int lpm, int lines, bool phaseBars = true, double bandSwing = 260)
+    {
+        double line = 60000.0 / lpm;
+        if (phaseBars)
+        {
+            for (int i = 0; i < 8; i++) { Tone(2300, .05 * line); Tone(1500, .95 * line); }
+        }
+        for (int y = 0; y < lines; y++)
+        {
+            // Stationary black margin + fixed vertical bars, with a gently varying
+            // mid-line tonal band so rows are not merely identical copies.
+            Tone(1500, .045 * line);
+            Tone(2300, .135 * line);
+            Tone(1500, .045 * line);
+            Tone(2300, .255 * line);
+            Tone(1900 + bandSwing * Math.Sin(y * 0.37), .12 * line);
+            Tone(2300, .08 * line);
+            Tone(1500, .03 * line);
+            Tone(2300, .26 * line);
+            Tone(1500, .03 * line);
+        }
+    }
     public void Rtty(double baud, bool inverted = false, string? message = null, int markHz=2125, int spaceHz=2295)
     {
         double symbol = 1000 / baud;

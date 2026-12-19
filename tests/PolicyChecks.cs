@@ -186,9 +186,17 @@ internal static class PolicyChecks
         Mode[] expectedNewModes =
         [
             Mode.SstvAuto, Mode.FaxAuto, Mode.RttyAuto, Mode.BpskAuto,
+            Mode.Bpsk125, Mode.Bpsk250, Mode.Navtex,
             Mode.Ft8, Mode.Ft4, Mode.AnalogTv, Mode.Tv625, Mode.Tv525
         ];
         bool allDefined = expectedNewModes.All(Enum.IsDefined);
+        bool newModesAreTextCards = ModeRules.IsCardMode(Mode.Bpsk125) &&
+                                    ModeRules.IsCardMode(Mode.Bpsk250) &&
+                                    ModeRules.IsCardMode(Mode.Navtex) &&
+                                    UiStrings.IsTextMode(Mode.Navtex) &&
+                                    UiStrings.GetModeFamily(Mode.Navtex) == ModeFamily.Navtex &&
+                                    UiStrings.GetFamilyModes(ModeFamily.Bpsk).Contains(Mode.Bpsk125) &&
+                                    UiStrings.GetFamilyModes(ModeFamily.Bpsk).Contains(Mode.Bpsk250);
         bool tvExact = Enum.GetValues<Mode>().Where(ModeRules.IsTv).SequenceEqual(TvModes);
         bool familyExact = Enum.GetValues<Mode>().Where(ModeRules.IsFamily)
             .SequenceEqual([Mode.SstvAuto, Mode.FaxAuto, Mode.RttyAuto, Mode.BpskAuto]);
@@ -200,8 +208,8 @@ internal static class PolicyChecks
             ModeRules.ForResults(Mode.BpskAuto) == Mode.Auto &&
             ModeRules.ForResults(Mode.Ft8) == Mode.Ft8 &&
             ModeRules.ForResults(Mode.AnalogTv) == Mode.AnalogTv;
-        check(allDefined && tvExact && familyExact && blockedNotCard && resultsMapping,
-            "模式规则与新枚举值准确分类 TV/族自动/禁存模式 / ModeRules classifies new modes accurately");
+        check(allDefined && newModesAreTextCards && tvExact && familyExact && blockedNotCard && resultsMapping,
+            "模式规则与新枚举值准确分类 TV/族自动/禁存模式，NAVTEX 与 BPSK125/250 可存文本卡 / ModeRules classifies new modes and NAVTEX/BPSK125/250 text cards");
 
         bool allRejected = true;
         foreach (Mode mode in BlockedModes)
@@ -430,6 +438,93 @@ internal static class PolicyChecks
                 "DecoderPanel 对有效文本与传真快照启用保存按钮 / DecoderPanel enables Save for valid text and fax snapshots");
         }
 
+        var lockStub = new PolicyStubReceiver(SignalScopeControl.CreateEmptySnapshot());
+        using (var panel = new DecoderPanel(lockStub, UiLanguage.En))
+        {
+            StopTimers(panel);
+            panel.CreateControl();
+            foreach (Control child in panel.Controls) child.CreateControl();
+
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            Control? lockButton = typeof(DecoderPanel).GetField("_lockModeButton", flags)?.GetValue(panel) as Control;
+            ComboBox? categoryCombo = typeof(DecoderPanel).GetField("_categoryCombo", flags)?.GetValue(panel) as ComboBox;
+            ComboBox? variantCombo = typeof(DecoderPanel).GetField("_variantCombo", flags)?.GetValue(panel) as ComboBox;
+            MethodInfo? renderMethod = typeof(DecoderPanel).GetMethod("RenderSnapshot", flags, binder: null, [typeof(Snapshot), typeof(bool)], modifiers: null);
+            MethodInfo? lockClick = typeof(DecoderPanel).GetMethod("OnLockDetectedModeClicked", flags);
+
+            bool globalLockOk = lockButton is not null && categoryCombo is not null && variantCombo is not null &&
+                                renderMethod is not null && lockClick is not null;
+            if (globalLockOk)
+            {
+                Snapshot searching = SpoofedFull(Mode.Auto, clip, pixels) with { Text = string.Empty };
+                lockStub.Current = searching;
+                renderMethod!.Invoke(panel, [searching, true]);
+                bool hiddenBeforeDetection = !lockButton!.Visible;
+
+                Snapshot detected = SpoofedTextOnly(Mode.Bpsk125, clip);
+                lockStub.Current = detected;
+                renderMethod.Invoke(panel, [detected, true]);
+                bool shownWithDetectedName = lockButton.Visible && lockButton.Enabled &&
+                                             lockButton.Text.Contains("BPSK125", StringComparison.Ordinal);
+                int beforeCalls = lockStub.SetOptionsCalls;
+
+                lockClick!.Invoke(panel, [panel, EventArgs.Empty]);
+                Application.DoEvents();
+
+                bool jumped = lockStub.LastMode == Mode.Bpsk125 &&
+                              lockStub.LastQuality == Quality.Balanced &&
+                              lockStub.SetOptionsCalls == beforeCalls + 1 &&
+                              categoryCombo!.Text.Contains("BPSK", StringComparison.Ordinal) &&
+                              variantCombo!.Text.Contains("BPSK125", StringComparison.Ordinal) &&
+                              !lockButton.Visible;
+
+                globalLockOk = hiddenBeforeDetection && shownWithDetectedName && jumped;
+            }
+
+            check(globalLockOk,
+                "DecoderPanel 自动识别后显示锁定按钮并跳转到识别模式 (Auto → BPSK125) / DecoderPanel shows lock button and jumps to detected mode");
+        }
+
+        var familyStub = new PolicyStubReceiver(SignalScopeControl.CreateEmptySnapshot());
+        using (var panel = new DecoderPanel(familyStub, UiLanguage.En))
+        {
+            StopTimers(panel);
+            panel.CreateControl();
+            foreach (Control child in panel.Controls) child.CreateControl();
+
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            ComboBox? categoryCombo = typeof(DecoderPanel).GetField("_categoryCombo", flags)?.GetValue(panel) as ComboBox;
+            Control? lockButton = typeof(DecoderPanel).GetField("_lockModeButton", flags)?.GetValue(panel) as Control;
+            MethodInfo? renderMethod = typeof(DecoderPanel).GetMethod("RenderSnapshot", flags, binder: null, [typeof(Snapshot), typeof(bool)], modifiers: null);
+            MethodInfo? lockClick = typeof(DecoderPanel).GetMethod("OnLockDetectedModeClicked", flags);
+            bool familyLockOk = categoryCombo is not null && lockButton is not null &&
+                                renderMethod is not null && lockClick is not null;
+            if (familyLockOk)
+            {
+                for (int i = 0; i < categoryCombo!.Items.Count; i++)
+                {
+                    if (categoryCombo.Items[i]?.ToString()?.Contains("BPSK", StringComparison.Ordinal) == true)
+                    {
+                        categoryCombo.SelectedIndex = i;
+                        break;
+                    }
+                }
+
+                Application.DoEvents();
+                Snapshot detected = SpoofedTextOnly(Mode.Bpsk250, clip);
+                familyStub.Current = detected;
+                renderMethod!.Invoke(panel, [detected, true]);
+                bool shown = lockButton!.Visible && lockButton.Text.Contains("BPSK250", StringComparison.Ordinal);
+                lockClick!.Invoke(panel, [panel, EventArgs.Empty]);
+                Application.DoEvents();
+                familyLockOk = shown && familyStub.LastMode == Mode.Bpsk250 &&
+                               familyStub.LastQuality == Quality.Balanced && !lockButton.Visible;
+            }
+
+            check(familyLockOk,
+                "DecoderPanel 族自动识别后锁定按钮跳转到具体子模式 (BPSK Auto → BPSK250) / DecoderPanel family-auto lock button jumps to concrete mode");
+        }
+
         using (var fonts = new UiFontSet())
         using (var viewer = new LiveViewerControl(StudioUi.CreateDarkTheme(), fonts, UiLanguage.En))
         {
@@ -578,9 +673,17 @@ internal static class PolicyChecks
     {
         public Snapshot Current { get; set; } = initial;
         public int SaveCalls { get; private set; }
+        public int SetOptionsCalls { get; private set; }
+        public Mode LastMode { get; private set; } = Mode.Auto;
+        public Quality LastQuality { get; private set; } = Quality.Balanced;
         public string CardDirectory => string.Empty;
 
-        public void SetOptions(Mode mode, Quality quality) { }
+        public void SetOptions(Mode mode, Quality quality)
+        {
+            SetOptionsCalls++;
+            LastMode = mode;
+            LastQuality = quality;
+        }
         public void Start() { }
         public void Pause() { }
         public void Reset() { }

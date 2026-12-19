@@ -1,8 +1,8 @@
-# Super Decoder v2.1.0
+# Super Decoder v2.2.0
 
 [简体中文说明](../README.md) · [Architecture](architecture.md) · [SDB2 pipe protocol](protocol.md) · [Open-source notices](open-source.md) · [Validation record](validation.md) · [Releases](https://github.com/FLemonT/super_decoder/releases)
 
-Super Decoder is a standalone Windows desktop receiver and decoder for live SDR# reception and local recording analysis. The complete feature set runs in the separate `SuperDecoder.exe` app; SDR# only loads the lightweight **Super Decoder Connector** bridge plugin. v2.1.0 adds FT8/FT4 and analog TV reception, category/variant mode selection, free-run provisional image preview before sync, RadioFax black-bar Quick Align and time-based Quick Crop, improved CW tracking, six card templates, and live replay.
+Super Decoder is a standalone Windows desktop receiver and decoder for live SDR# reception and local recording analysis. The complete feature set runs in the separate `SuperDecoder.exe` app; SDR# only loads the lightweight **Super Decoder Connector** bridge plugin. Building on v2.1.0 (FT8/FT4 and analog TV reception, category/variant mode selection, free-run provisional image preview before sync, RadioFax black-bar Quick Align and time-based Quick Crop, improved CW tracking, six card templates, and live replay), v2.2.0 adds **NAVTEX (SITOR-B)** reception, **BPSK125/BPSK250**, a **`Lock: <mode>`** button for auto/family-auto modes, and a block-wise robust RadioFax timing/slant estimator that removes adaptive jitter and fixed-mode parallelogram skew.
 
 - **Standalone app**: .NET 8 WinForms, self-contained, with Simplified Chinese / English switching. Resampling/filtering, timing adaptation, and image reconstruction kernels live in the freestanding C native library `SuperDecoder.Dsp.dll`; CW, signal classification, and auto arbitration are managed; FT8/FT4 are decoded by `SuperDecoder.Ftx.dll` built from `ft8_lib`; both native libraries are loaded only by the app.
 - **Lightweight Connector**: installed as `SDRSharp.SuperDecoderConnector.dll`. It reads SDR# `FilteredAudioOutput` (narrowband audio/RAW) and, when available, wideband `RawIQ` (analog TV), and sends samples with metadata to the app over local named pipes using the SDB2 protocol. No virtual sound card or audio routing is required.
@@ -27,11 +27,11 @@ Neither side loads the other's assemblies, and the native DSP libraries are neve
 
 Select the package for your **Windows architecture**, not for whether SDR# is 32-bit or 64-bit: the Connector is an AnyCPU bridge DLL, while the standalone app and native DLLs must match Windows.
 
-| Windows architecture | v2.1.0 package |
+| Windows architecture | v2.2.0 package |
 | --- | --- |
-| x64 | [SuperDecoder-Windows-x64.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.1.0/SuperDecoder-Windows-x64.zip) |
-| x86 | [SuperDecoder-Windows-x86.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.1.0/SuperDecoder-Windows-x86.zip) |
-| ARM64 | [SuperDecoder-Windows-arm64.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.1.0/SuperDecoder-Windows-arm64.zip) |
+| x64 | [SuperDecoder-Windows-x64.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.2.0/SuperDecoder-Windows-x64.zip) |
+| x86 | [SuperDecoder-Windows-x86.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.2.0/SuperDecoder-Windows-x86.zip) |
+| ARM64 | [SuperDecoder-Windows-arm64.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.2.0/SuperDecoder-Windows-arm64.zip) |
 
 The ARM64 package is a working cross-build and has not been validated on real ARM64 hardware. On ARM64 Windows, the x64 app package requires Windows 11; otherwise choose the package matching Windows.
 
@@ -39,6 +39,11 @@ The ARM64 package is a working cross-build and has not been validated on real AR
 2. Run **Install.cmd** and select the SDR# executable you normally use (build 1921 or newer). The installer checks that the app package matches the Windows architecture, verifies every entry in `App.sha256` (including `SuperDecoder.Ftx.dll` and the license files) and the Connector SHA-256, runs a headless `--self-test` on the staged app, and only then swaps files in; failed upgrades roll back.
 3. The app is installed at `%LOCALAPPDATA%\SuperDecoder\App\SuperDecoder.exe`. The Connector is installed as `SDRSharp.SuperDecoderConnector.dll` in SDR#'s plugin folder, which is read from `core.pluginsDirectory` in `SDRSharp.config` and defaults to `Plugins` beside SDR#.
 4. Start the app from its shortcut, Explorer, or the SDR# plugins menu. Installation is per-user, writes no registry entries, and performs no network access.
+
+**Updating from earlier versions**:
+
+- **v2.1.x → v2.2.0**: Close SDR# and Super Decoder, extract the v2.2.0 ZIP, and run `Update.cmd` (equivalent to `Install.cmd -AppOnly -UpdateOnly`) to update only the app core while keeping the Connector, cards, and settings; or run the full `Install.cmd` to refresh the Connector as well.
+- **v2.0.x → v2.2.0**: Close SDR# and Super Decoder, extract the v2.2.0 ZIP, and run the full **`Install.cmd`** (do not use `Update.cmd` alone). v2.1+ introduced the `.tv` wideband pipe for analog TV and the `SuperDecoder.Ftx.dll` / license manifest, which require updating **both** the standalone app and `SDRSharp.SuperDecoderConnector.dll`. Your archive, cards, and user settings are preserved.
 
 **Legacy plugin**: the installer only manages its own `SDRSharp.SuperDecoderConnector.dll` and standalone app. It does not modify or remove the legacy v1 plugin (`SDRSharp.SuperDecoder.dll`). That plugin decodes inside SDR# and does not implement SDB2, so it cannot feed v2. If resources are constrained, do not capture with the legacy plugin and the Connector at the same time.
 
@@ -81,8 +86,9 @@ To uninstall, run `Install.cmd -Uninstall` from the extracted package and select
 The receiver controls use two drop-downs: **category** and **variant/parameter**:
 
 - Selecting a **category** immediately starts decoding with that family's default auto mode (clearing the current buffer). Selecting **SSTV** runs `SstvAuto` to match all SSTV sub-modes; selecting **RadioFax** runs `FaxAuto` to try 60/90/120/240 LPM and automatically match the line rate; RTTY and BPSK also have family auto modes.
-- The **variant** drop-down optionally fixes specific parameters or modes: RadioFax 60/90/120/240 LPM, specific SSTV modes, RTTY 45.45/50/75 Bd, BPSK31/63, FT8/FT4, or analog-TV 625/525 lines. Auto and manual can be switched at any time; switching clears the current buffer.
-- **Auto (All)** is the global heuristic search over the classic SSTV/RadioFax/CW/RTTY/BPSK/AX.25/DTMF decoders (it does not include separately selected FT8/FT4/analog TV, and does not enable free-running image preview).
+- The **variant** drop-down optionally fixes specific parameters or modes: RadioFax 60/90/120/240 LPM, specific SSTV modes, RTTY 45.45/50/75 Bd, BPSK31/63/125/250, NAVTEX/SITOR-B, FT8/FT4, or analog-TV 625/525 lines. Auto and manual can be switched at any time; switching clears the current buffer.
+- **Auto (All)** is the global heuristic search over the classic SSTV/RadioFax/CW/RTTY/BPSK/AX.25/DTMF/NAVTEX decoders (it does not include separately selected FT8/FT4/analog TV, and does not enable free-running image preview).
+- **Lock button after auto recognition**: while a global Auto or family-auto mode is active, once a concrete mode is decoded the receiver card shows a `Lock: <mode>` button. Clicking it switches the category/variant selectors and receiver directly to that concrete mode, stopping further auto mode changes. The button stays hidden while no mode is recognized and for manual selections.
 
 | Category | Supported scope | Card export |
 | --- | --- | --- |
@@ -90,10 +96,11 @@ The receiver controls use two drop-downs: **category** and **variant/parameter**
 | RadioFax / WEFAX | `FaxAuto`; manual 60/90/120/240 LPM, IOC 576, black 1500 Hz / white 2300 Hz; black-bar Quick Align and time-based Quick Crop | Image cards |
 | CW | International Morse; automatic pitch/speed tracking, unlock and re-acquire after long silence at a new pitch/speed, usable at low gain; manual pitch/WPM | Text cards |
 | RTTY | `RttyAuto`; manual 45.45/50/75 Bd at 2125/2295 Hz with automatic reverse attempt | Text cards |
-| BPSK | `BpskAuto`; manual BPSK31/63 near 1000 Hz | Text cards |
+| BPSK | `BpskAuto`; manual BPSK31/63/125/250 (31.25–250 Bd, center near 1000 Hz) | Text cards |
+| NAVTEX (SITOR-B) | `Navtex`: 100 Bd, 170 Hz FSK (mark 1615 Hz / space 1785 Hz), CCIR 476 constant-ratio code, phasing acquisition, DX/RX time-diversity recovery, `ZCZC`…`NNNN` bulletin formatting, automatic audio tuning search (±220 Hz) | Text cards |
 | AX.25 Packet | Bell 202 AFSK 1200 Bd, FCS validated, shows callsigns, path, and information | Text cards |
 | DTMF | 16-key dual-tone multi-frequency | Text cards |
-| FT8 / FT4 | Receive-only text, 12 kHz USB audio, rolling windows without UTC slot alignment and duplicate suppression; output only after CRC/LDPC validation; quality affects oversampling and search cost | Not supported |
+| FT8 / FT4 | Receive-only text, 12 kHz USB audio, rolling windows without UTC slot alignment and duplicate suppression; output only after CRC/LDPC validation; quality affects oversampling and search cost. Known limitation: FT8 frames with substantial mid-slot recording gaps can remain undecodable | Not supported |
 | Analog TV (ATV) | `AnalogTv` auto 625/525; manual `Tv625` (PAL/SECAM 625/50) and `Tv525` (NTSC 525/59.94); monochrome, 1–12 MS/s raw I/Q (AM envelope or FM discriminator) and composite video, H/V sync with automatic standard detection, free-running raster and auto levels; no color or audio | Not supported |
 
 ### Immediate decoding (free-run before sync)
@@ -104,6 +111,7 @@ To avoid missing weak or mid-transmission signals, image modes start scanning im
 - `SstvAuto` free-runs a provisional Martin M1 image before VIS/sync detection; fixed SSTV modes free-run the selected mode. Once the primary decoder confirms a valid image at or above the confidence gate, the display switches seamlessly to the confirmed result.
 - Fixed RadioFax modes free-run at the selected line rate; analog TV keeps outputting a free-running raster even without any sync (marked provisional).
 - The `ImmediateImage` advanced toggle disables provisional image preview for image modes; global Auto remains in search mode. FT8/FT4 and text modes do not use free-run preview and decode under their own frame/text rules.
+- **RadioFax timing**: all alignment modes use a block-wise robust slant estimator over adjacent scanlines plus multi-quarter sub-pixel correlation, instead of nudging every line from a single noisy measurement. Adaptive/Stable track clock skew and hold phase without jitter; `Manual` with `ClockPpm=0` automatically estimates clock skew during acquisition while keeping the phase fixed afterwards (including any `PhaseMs` offset); setting an explicit non-zero `ClockPpm` fixes the line period exactly for calibrated sources. This prevents both adaptive jitter and fixed-mode parallelogram skew on long pages.
 
 ### RadioFax quick tools
 
@@ -116,8 +124,8 @@ Timing adaptation, CW, immediate image preview, quick crop, TV polarity, and aut
 
 | Field | Allowed values | Default | Purpose |
 | --- | --- | --- | --- |
-| `Alignment` (`AlignmentMode`) | `Adaptive` / `Stable` / `Manual` | `Adaptive` | Timing alignment mode |
-| `ClockPpm` | -6000 to 6000 | 0 | Clock error compensation (ppm) |
+| `Alignment` (`AlignmentMode`) | `Adaptive` / `Stable` / `Manual` | `Adaptive` | Timing alignment mode; Manual phase stays fixed after initial acquisition |
+| `ClockPpm` | -6000 to 6000 | 0 | Clock error compensation (ppm); in Manual, 0 auto-estimates skew while non-zero fixes the period |
 | `PhaseMs` | -100 to 100 | 0 | Phase offset (ms, manual mode) |
 | `LoopGain` | 0.1 to 2 | 1 | Timing loop gain |
 | `HoldoverLines` | 1 to 40 | 8 | Lines held through a short timing loss |
@@ -150,7 +158,7 @@ The `Diagnostics` record exposes `DriftPpm`, `ErrorMs`, `Missed`, `Locked`, `Tra
 
 The app owns the reception cache, archive, and card export. Completed results are kept in the app archive and can be exported as cards on demand. The archive, saved cards, and user settings live outside the program directory and are kept across upgrades and uninstall.
 
-**Only saveable image and text results support cards**: SSTV, RadioFax, CW, RTTY, BPSK31/63, AX.25, and DTMF can be saved. FT8, FT4, analog TV (`AnalogTv`/`Tv625`/`Tv525`), `LiveDigitalTv`, auto-search/family-auto states, and empty results are rejected in the UI and in the save layer without leaving partial files.
+**Only saveable image and text results support cards**: SSTV, RadioFax, CW, RTTY, BPSK31/63/125/250, NAVTEX (SITOR-B), AX.25, and DTMF can be saved. FT8, FT4, analog TV (`AnalogTv`/`Tv625`/`Tv525`), `LiveDigitalTv`, auto-search/family-auto states, and empty results are rejected in the UI and in the save layer without leaving partial files.
 
 | Save format | Contents |
 | --- | --- |
@@ -188,12 +196,14 @@ The **Archive** button browses the card directory with HTML/PNG/HTML+WAV listing
 
 See [architecture.md](architecture.md) for process boundaries, concurrency constraints, and signal conditions, and [protocol.md](protocol.md) for the wire protocol.
 
-## Third-party components and licenses
+## Open-source license and third-party components
 
-Full open-source notices, license texts, local patch records, and redistribution requirements are in [docs/open-source.md](open-source.md) and [third_party/NOTICE.txt](../third_party/NOTICE.txt).
-
+- **Inspiration & acknowledgements**: the CW decoder implementation (`src/Digital/CwDecoder.cs`) was inspired by **Maverick**'s project (no exact project URL or license is recorded in this repository). See [open-source.md](open-source.md), [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), and [third_party/NOTICE.txt](../third_party/NOTICE.txt) for full notices and acknowledgements.
+- **Project license**: original Super Decoder source code and documentation are licensed under the **MIT License** (`Copyright (c) 2026 FLemonT`); see [LICENSE](../LICENSE) (`App/LICENSE`). Third-party components and bundled runtimes remain under their own licenses and are not relicensed.
+- **Third-party notices**: full open-source notices, provenance details, local patch records, and redistribution requirements are in [open-source.md](open-source.md), [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), and [third_party/NOTICE.txt](../third_party/NOTICE.txt).
 - **ft8_lib** (MIT, Copyright (c) 2018 Kārlis Goba, commit `9fec6ca39886edbf96f4f5e71edc76da5074e871`) and its bundled **KISS FFT** (BSD-3-Clause, Copyright (c) 2003-2010, Mark Borgerding) are compiled into `SuperDecoder.Ftx.dll` for FT8/FT4 decoding. Local portability and safety patches to `ft8_lib` are recorded in [third_party/ft8_lib/PATCHES.md](../third_party/ft8_lib/PATCHES.md); KISS FFT sources are unmodified.
-- Every package's `App/` folder includes `NOTICE.txt`, `licenses/ft8_lib-LICENSE.txt`, `licenses/ft8_lib-PATCHES.md`, and `licenses/kissfft-BSD-3-Clause.txt`. Do not remove these files when redistributing. `build.ps1` and `installer/Install.ps1` verify them against the source tree/manifest.
+- **Runtime and build toolchain**: packages bundle the self-contained `.NET 8 / Windows Desktop Runtime` (MIT); `SuperDecoder.Ftx.dll` is built with Zig 0.14.1 (MIT), and the MinGW-w64 ZPL-2.1 runtime terms and disclaimer are reproduced in `App/NOTICE.txt`.
+- Every package's `App/` folder ships six license/notice files: `LICENSE`, `THIRD_PARTY_NOTICES.md`, `NOTICE.txt`, `licenses/ft8_lib-LICENSE.txt`, `licenses/ft8_lib-PATCHES.md`, and `licenses/kissfft-BSD-3-Clause.txt` (from [LICENSE](../LICENSE), [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), [third_party/NOTICE.txt](../third_party/NOTICE.txt), [third_party/ft8_lib/LICENSE](../third_party/ft8_lib/LICENSE), [third_party/ft8_lib/PATCHES.md](../third_party/ft8_lib/PATCHES.md), and [third_party/ft8_lib/fft/BSD-3-Clause.txt](../third_party/ft8_lib/fft/BSD-3-Clause.txt)). Do not remove these files when redistributing. `build.ps1` and `installer/Install.ps1` verify all six files against the source tree/manifest.
 
 ## Build
 

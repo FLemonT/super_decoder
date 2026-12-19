@@ -839,7 +839,7 @@ internal sealed class CwDecoder : IDecoder
 			_levelPos = 0;
 		}
 		_envTicks++;
-		if ((_envTicks & 0x3F) == 0L)
+		if ((_envTicks & 0x3F) == 0L || (_noiseFloor == 0.0 && (_envTicks & 0x1F) == 0L))
 		{
 			int num = (int)Math.Min(_envTicks, 2048L);
 			if (_envTicks < 2048)
@@ -852,7 +852,33 @@ internal sealed class CwDecoder : IDecoder
 				num = 2048;
 			}
 			Array.Sort(_levelScratch, 0, num);
-			_noiseFloor = _levelScratch[(int)((double)num * 0.2)];
+			double p20 = _levelScratch[(int)((double)num * 0.2)];
+			if (p20 == 0.0)
+			{
+				int firstNz = 0;
+				while (firstNz < num && _levelScratch[firstNz] <= 0f)
+				{
+					firstNz++;
+				}
+				int nzCount = num - firstNz;
+				if (nzCount >= 32)
+				{
+					double nzLow = _levelScratch[firstNz + (int)((double)nzCount * 0.2)];
+					double nzHigh = _levelScratch[firstNz + (int)((double)nzCount * 0.9)];
+					if (nzLow > 0.0 && nzHigh > 0.0)
+					{
+						if (nzLow < nzHigh * 0.22)
+						{
+							p20 = nzLow;
+						}
+						else if (nzLow < nzHigh * 0.85 && HasNoiseFluctuation(num, nzHigh * 0.08))
+						{
+							p20 = nzLow;
+						}
+					}
+				}
+			}
+			_noiseFloor = p20;
 		}
 		if (--_decayUpdateCountdown <= 0)
 		{
@@ -899,6 +925,76 @@ internal sealed class CwDecoder : IDecoder
 			_recoveries++;
 			UpdateTelemetry();
 		}
+	}
+
+	private bool HasNoiseFluctuation(int count, double minSwing)
+	{
+		int start = ((_envTicks < 2048L) ? 0 : _levelPos);
+		int reversals = 0;
+		int direction = 0;
+		bool hasExtreme = false;
+		double extreme = 0.0;
+		for (int i = 0; i < count; i++)
+		{
+			double v = _levelRing[(start + i) & 0x7FF];
+			if (v <= 0.0)
+			{
+				continue;
+			}
+			if (!hasExtreme)
+			{
+				extreme = v;
+				hasExtreme = true;
+				continue;
+			}
+			double delta = v - extreme;
+			if (direction == 0)
+			{
+				if (delta >= minSwing)
+				{
+					direction = 1;
+					extreme = v;
+				}
+				else if (delta <= -minSwing)
+				{
+					direction = -1;
+					extreme = v;
+				}
+			}
+			else if (direction > 0)
+			{
+				if (v > extreme)
+				{
+					extreme = v;
+				}
+				else if (extreme - v >= minSwing)
+				{
+					direction = -1;
+					extreme = v;
+					if (++reversals >= 4)
+					{
+						return true;
+					}
+				}
+			}
+			else
+			{
+				if (v < extreme)
+				{
+					extreme = v;
+				}
+				else if (v - extreme >= minSwing)
+				{
+					direction = 1;
+					extreme = v;
+					if (++reversals >= 4)
+					{
+						return true;
+					}
+				}
+			}
+		}
+		return false;
 	}
 
 	private void ResetTiming(double manualWpm, bool preserveOutput = false)

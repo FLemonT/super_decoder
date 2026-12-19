@@ -191,9 +191,13 @@ internal static class Program
             CwLiveChecks.Run(Check);
             FaxMarginChecks.Run(Check);
             CropRegressionChecks.Run(Check);
+            FaxTimingChecks.Run(Check);
             FamilyChecks.Run(Check);
             SstvFreeChecks.Run(Check);
             FtxChecks.Run(Check);
+            DigitalModeChecks.Run(Check);
+            DigitalReleaseChecks.Run(Check);
+            LockReleaseChecks.Run(Check);
             AnalogTvChecks.Run(Check);
             PolicyChecks.Run(Check);
             TvIntegrationChecks.Run(Check);

@@ -133,6 +133,8 @@ try {
                 'SuperDecoder.Dsp.dll',
                 'SuperDecoder.Ftx.dll',
                 'coreclr.dll',
+                'LICENSE',
+                'THIRD_PARTY_NOTICES.md',
                 'NOTICE.txt',
                 'licenses\ft8_lib-LICENSE.txt',
                 'licenses\ft8_lib-PATCHES.md',
@@ -150,6 +152,8 @@ try {
                 }
             }
             $licenseChecks = @(
+                @{ Source = (Join-Path $root 'LICENSE'); AppRel = 'LICENSE' },
+                @{ Source = (Join-Path $root 'THIRD_PARTY_NOTICES.md'); AppRel = 'THIRD_PARTY_NOTICES.md' },
                 @{ Source = (Join-Path $root 'third_party\NOTICE.txt'); AppRel = 'NOTICE.txt' },
                 @{ Source = (Join-Path $root 'third_party\ft8_lib\LICENSE'); AppRel = 'licenses\ft8_lib-LICENSE.txt' },
                 @{ Source = (Join-Path $root 'third_party\ft8_lib\PATCHES.md'); AppRel = 'licenses\ft8_lib-PATCHES.md' },
@@ -246,6 +250,8 @@ try {
                 'App/SuperDecoder.Dsp.dll',
                 'App/SuperDecoder.Ftx.dll',
                 'App/coreclr.dll',
+                'App/LICENSE',
+                'App/THIRD_PARTY_NOTICES.md',
                 'App/NOTICE.txt',
                 'App/licenses/ft8_lib-LICENSE.txt',
                 'App/licenses/ft8_lib-PATCHES.md',

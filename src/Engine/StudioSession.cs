@@ -137,6 +137,17 @@ internal sealed class StudioSession : IReceiver, IDisposable
         if (updateReceiverAfter)
             receiver.SetOptions(mode, quality);
     }
+    public bool LockMode(Mode mode)
+    {
+        lock (gate)
+        {
+            if (disposed) return false;
+            if (!receiver.LockMode(mode)) return false;
+            currentMode = mode;
+            useTvPipe = ModeRules.IsTv(mode);
+            return true;
+        }
+    }
     public void Start() => receiver.Start();
     public void Pause() => receiver.Pause();
     public void Reset() => receiver.Reset();

@@ -19,6 +19,7 @@ public interface IReceiver
 {
     Snapshot Read();
     void SetOptions(Mode mode, Quality quality);
+    bool LockMode(Mode mode) => false;
     void Start();
     void Pause();
     void Reset();

@@ -16,6 +16,7 @@ internal enum ModeFamily
     Cw,
     Rtty,
     Bpsk,
+    Navtex,
     Ax25,
     Dtmf,
     Ft8,
@@ -41,6 +42,7 @@ internal static class UiStrings
         ModeFamily.Cw,
         ModeFamily.Rtty,
         ModeFamily.Bpsk,
+        ModeFamily.Navtex,
         ModeFamily.Ax25,
         ModeFamily.Dtmf,
         ModeFamily.Ft8,
@@ -60,7 +62,8 @@ internal static class UiStrings
     private static readonly Mode[] RadioFaxModes = [Mode.FaxAuto, Mode.Fax60, Mode.Fax90, Mode.Fax120, Mode.Fax240];
     private static readonly Mode[] CwModes = [Mode.CW];
     private static readonly Mode[] RttyModes = [Mode.RttyAuto, Mode.Rtty45, Mode.Rtty50, Mode.Rtty75];
-    private static readonly Mode[] BpskModes = [Mode.BpskAuto, Mode.Bpsk31, Mode.Bpsk63];
+    private static readonly Mode[] BpskModes = [Mode.BpskAuto, Mode.Bpsk31, Mode.Bpsk63, Mode.Bpsk125, Mode.Bpsk250];
+    private static readonly Mode[] NavtexModes = [Mode.Navtex];
     private static readonly Mode[] Ax25Modes = [Mode.Ax25];
     private static readonly Mode[] DtmfModes = [Mode.Dtmf];
     private static readonly Mode[] Ft8Modes = [Mode.Ft8];
@@ -88,6 +91,7 @@ internal static class UiStrings
         ModeFamily.Cw => CwModes,
         ModeFamily.Rtty => RttyModes,
         ModeFamily.Bpsk => BpskModes,
+        ModeFamily.Navtex => NavtexModes,
         ModeFamily.Ax25 => Ax25Modes,
         ModeFamily.Dtmf => DtmfModes,
         ModeFamily.Ft8 => Ft8Modes,
@@ -105,7 +109,8 @@ internal static class UiStrings
         Mode.FaxAuto or Mode.Fax60 or Mode.Fax90 or Mode.Fax120 or Mode.Fax240 => ModeFamily.RadioFax,
         Mode.CW => ModeFamily.Cw,
         Mode.RttyAuto or Mode.Rtty45 or Mode.Rtty50 or Mode.Rtty75 => ModeFamily.Rtty,
-        Mode.BpskAuto or Mode.Bpsk31 or Mode.Bpsk63 => ModeFamily.Bpsk,
+        Mode.BpskAuto or Mode.Bpsk31 or Mode.Bpsk63 or Mode.Bpsk125 or Mode.Bpsk250 => ModeFamily.Bpsk,
+        Mode.Navtex => ModeFamily.Navtex,
         Mode.Ax25 => ModeFamily.Ax25,
         Mode.Dtmf => ModeFamily.Dtmf,
         Mode.Ft8 => ModeFamily.Ft8,
@@ -183,6 +188,12 @@ internal static class UiStrings
         Pick(lang, "Select mode variant or rate (changing clears current buffer)", "选择子模式或速率参数（切换将清空当前接收缓冲）");
     public static string TooltipQualityClears(UiLanguage lang) =>
         Pick(lang, "Select DSP quality (changing quality clears current buffer)", "选择解码质量（切换将清空当前接收缓冲）");
+    public static string BtnLockDetected(UiLanguage lang, Mode mode) =>
+        Pick(lang, $"Lock: {ModeShortName(mode, lang)}", $"锁定：{ModeShortName(mode, lang)}");
+    public static string TooltipLockDetected(UiLanguage lang, Mode mode) =>
+        Pick(lang,
+            $"Stop auto searching, keep current output, and decode only {ModeDisplayName(mode, lang)}",
+            $"停止自动搜索，保留当前输出，仅解码 {ModeDisplayName(mode, lang)}");
 
     // Decoded Output Section
     public static string SectionOutput(UiLanguage lang) => Pick(lang, "DECODED OUTPUT", "解码输出");
@@ -285,6 +296,7 @@ internal static class UiStrings
         ModeFamily.Cw => Pick(lang, "CW · Morse", "CW · 莫尔斯"),
         ModeFamily.Rtty => "RTTY",
         ModeFamily.Bpsk => "BPSK",
+        ModeFamily.Navtex => Pick(lang, "NAVTEX · SITOR-B", "NAVTEX 海事电传"),
         ModeFamily.Ax25 => Pick(lang, "AX.25 Packet", "AX.25 分组"),
         ModeFamily.Dtmf => Pick(lang, "DTMF", "DTMF 双音多频"),
         ModeFamily.Ft8 => "FT8",
@@ -324,6 +336,9 @@ internal static class UiStrings
         Mode.BpskAuto => Pick(lang, "Auto rate", "自动速率"),
         Mode.Bpsk31 => "BPSK31 (31.25 Bd)",
         Mode.Bpsk63 => "BPSK63 (62.5 Bd)",
+        Mode.Bpsk125 => "BPSK125 (125 Bd)",
+        Mode.Bpsk250 => "BPSK250 (250 Bd)",
+        Mode.Navtex => Pick(lang, "100 Bd · 170 Hz FSK", "100 波特 · 170 Hz FSK"),
         Mode.Ax25 => "1200 Bd AFSK",
         Mode.Dtmf => Pick(lang, "16-key dual tone", "16键双音多频"),
         Mode.Ft8 => Pick(lang, "15 s · 8-FSK", "15秒 · 8-FSK"),
@@ -365,6 +380,9 @@ internal static class UiStrings
         Mode.BpskAuto => Pick(lang, "PSK · BPSK Auto", "PSK · BPSK 自动"),
         Mode.Bpsk31 => "PSK · BPSK31",
         Mode.Bpsk63 => "PSK · BPSK63",
+        Mode.Bpsk125 => "PSK · BPSK125",
+        Mode.Bpsk250 => "PSK · BPSK250",
+        Mode.Navtex => Pick(lang, "NAVTEX · SITOR-B", "NAVTEX · 海事电传"),
         Mode.Ax25 => Pick(lang, "Packet · AX.25", "分组 · AX.25"),
         Mode.Dtmf => Pick(lang, "DTMF · Keypad", "DTMF · 双音多频"),
         Mode.Ft8 => Pick(lang, "FT8 · 15 s", "FT8 · 15秒"),
@@ -407,6 +425,9 @@ internal static class UiStrings
         Mode.BpskAuto => Pick(lang, "BPSK Auto", "BPSK 自动"),
         Mode.Bpsk31 => "BPSK31",
         Mode.Bpsk63 => "BPSK63",
+        Mode.Bpsk125 => "BPSK125",
+        Mode.Bpsk250 => "BPSK250",
+        Mode.Navtex => "NAVTEX",
         Mode.Ax25 => "AX.25",
         Mode.Dtmf => "DTMF",
         Mode.Ft8 => "FT8",
@@ -421,7 +442,8 @@ internal static class UiStrings
     public static bool IsTextMode(Mode mode) =>
         mode is Mode.CW
             or Mode.RttyAuto or Mode.Rtty45 or Mode.Rtty50 or Mode.Rtty75
-            or Mode.BpskAuto or Mode.Bpsk31 or Mode.Bpsk63
+            or Mode.BpskAuto or Mode.Bpsk31 or Mode.Bpsk63 or Mode.Bpsk125 or Mode.Bpsk250
+            or Mode.Navtex
             or Mode.Ax25 or Mode.Dtmf
             or Mode.Ft8 or Mode.Ft4;
 

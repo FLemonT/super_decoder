@@ -120,12 +120,23 @@ internal sealed class Inputs : IDecoder
         bool ft8Ok=variantBox.Items.Count==1 && variantBox.SelectedIndex==0 && variantBox.Text.Length>0 &&
             inputKindBox.Items.Count==UiStrings.AllInputKinds.Length;
 
+        categoryBox.SelectedIndex=Array.IndexOf(UiStrings.AllModeFamilies,ModeFamily.Bpsk);
+        Application.DoEvents();
+        bool bpskOk=variantBox.Items.Count==UiStrings.GetFamilyModes(ModeFamily.Bpsk).Length &&
+            variantBox.SelectedIndex==0 && variantBox.Enabled &&
+            UiStrings.GetFamilyModes(ModeFamily.Bpsk).Contains(Mode.Bpsk125) &&
+            UiStrings.GetFamilyModes(ModeFamily.Bpsk).Contains(Mode.Bpsk250);
+
+        categoryBox.SelectedIndex=Array.IndexOf(UiStrings.AllModeFamilies,ModeFamily.Navtex);
+        Application.DoEvents();
+        bool navtexOk=variantBox.Items.Count==1 && variantBox.SelectedIndex==0 && variantBox.Text.Length>0;
+
         categoryBox.SelectedIndex=0;
         Application.DoEvents();
         bool autoOk=variantBox.Items.Count==1 && variantBox.SelectedIndex==0 && variantBox.Text.Length>0;
 
-        check(sstvOk && faxOk && tvOk && ft8Ok && autoOk,
-            $"panel category switching sstv={sstvOk} fax={faxOk} tv={tvOk} ft8={ft8Ok} auto={autoOk}");
+        check(sstvOk && faxOk && tvOk && ft8Ok && bpskOk && navtexOk && autoOk,
+            $"panel category switching sstv={sstvOk} fax={faxOk} tv={tvOk} ft8={ft8Ok} bpsk={bpskOk} navtex={navtexOk} auto={autoOk}");
     }
 
     static IEnumerable<Control> Descendants(Control root)

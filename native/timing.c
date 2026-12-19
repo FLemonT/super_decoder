@@ -599,8 +599,8 @@ SD_API int32_t SD_CDECL sd_sstv_align_update(
     *out_period = period;
     *out_error_samples = raw_err;
     *out_drift_ppm = drift;
-    *out_missed = 0;
-    *out_locked = 1;
+    *out_missed = missed;
+    *out_locked = locked;
     *out_step_detected = step_detected;
     return 0;
 }
@@ -810,6 +810,8 @@ SD_API int32_t SD_CDECL sd_sstv_extract_channel(
 /* WEFAX adaptive drift feedback state + timing kernel                        */
 /* -------------------------------------------------------------------------- */
 
+#define SD_FAX_BLOCK_MAX 24
+
 typedef struct {
     double nominal;
     double period;
@@ -817,23 +819,30 @@ typedef struct {
     double filtered_error;
     double last_error;
     double miss_count;
-    double history_count;
-    double fast_acquire;
-    double sign_run;
-    double prev_raw_error;
+    double fast_blocks;
+    double block_lines;
+    double block_meas;
+    double block_qsum;
     double last_line;
     double last_quality;
-    double residual_scale;
-    double pad0;
-    double pad1;
-    double pad2;
-    double h_line[SD_MAX_HIST];
-    double h_err[SD_MAX_HIST];
-    double h_weight[SD_MAX_HIST];
+    double manual_auto;
+    double block_shifts[SD_FAX_BLOCK_MAX];
+    double block_weights[SD_FAX_BLOCK_MAX];
     double tail[8];
 } SdFaxState;
 
 typedef char sd_fax_state_size_check[(sizeof(SdFaxState) <= SD_STATE_DOUBLES * 8) ? 1 : -1];
+
+static double sd_fax_median(const double *values, int32_t n)
+{
+    double tmp[SD_FAX_BLOCK_MAX];
+    if (n <= 0) return 0.0;
+    if (n > SD_FAX_BLOCK_MAX) n = SD_FAX_BLOCK_MAX;
+    for (int32_t i = 0; i < n; i++) tmp[i] = values[i];
+    sd_sort_asc(tmp, n);
+    if ((n & 1) != 0) return tmp[n / 2];
+    return 0.5 * (tmp[n / 2 - 1] + tmp[n / 2]);
+}
 
 SD_API void SD_CDECL sd_fax_reset(
     double *raw,
@@ -854,7 +863,8 @@ SD_API void SD_CDECL sd_fax_reset(
     int32_t m = sd_clampi(mode, 0, 2);
     double init = (sd_isfinite(initial_period) && initial_period > 1.0) ? initial_period : nom;
     double bound = nom * 0.006;
-    double p = (m == 2) ? nom * (1.0 + ppm * 1e-6) : init;
+    int32_t manual_auto = (m == 2 && sd_abs(ppm) < 0.5) ? 1 : 0;
+    double p = (m == 2 && !manual_auto) ? nom * (1.0 + ppm * 1e-6) : init;
     p = sd_clamp(p, nom - bound, nom + bound);
 
     s->nominal = nom;
@@ -863,21 +873,17 @@ SD_API void SD_CDECL sd_fax_reset(
     s->filtered_error = 0.0;
     s->last_error = 0.0;
     s->miss_count = 0.0;
-    s->history_count = 0.0;
-    s->fast_acquire = 0.0;
-    s->sign_run = 0.0;
-    s->prev_raw_error = 0.0;
+    s->fast_blocks = 4.0;
+    s->block_lines = 0.0;
+    s->block_meas = 0.0;
+    s->block_qsum = 0.0;
     s->last_line = -1.0;
     s->last_quality = 0.0;
-    s->residual_scale = 0.25;
-    s->pad0 = 0.0;
-    s->pad1 = 0.0;
-    s->pad2 = 0.0;
-    for (int32_t i = 0; i < SD_MAX_HIST; i++)
+    s->manual_auto = (double)manual_auto;
+    for (int32_t i = 0; i < SD_FAX_BLOCK_MAX; i++)
     {
-        s->h_line[i] = 0.0;
-        s->h_err[i] = 0.0;
-        s->h_weight[i] = 0.0;
+        s->block_shifts[i] = 0.0;
+        s->block_weights[i] = 0.0;
     }
     for (int32_t i = 0; i < 8; i++) s->tail[i] = 0.0;
 }
@@ -904,6 +910,8 @@ SD_API int32_t SD_CDECL sd_fax_align_update(
     int32_t *out_locked,
     int32_t *out_step_detected)
 {
+    (void)quality_level;
+    (void)line_width;
     if (!raw) return -1;
 
     SdFaxState *s = (SdFaxState *)raw;
@@ -919,6 +927,8 @@ SD_API int32_t SD_CDECL sd_fax_align_update(
     double bound = nom * 0.006;
     double pmin = nom - bound;
     double pmax = nom + bound;
+    int32_t manual_auto = (m == 2 && s->manual_auto > 0.5) ? 1 : 0;
+    int32_t manual_fixed = (m == 2 && !manual_auto) ? 1 : 0;
 
     double period = (sd_isfinite(samples_per_line) && samples_per_line > 1.0)
         ? samples_per_line
@@ -931,7 +941,7 @@ SD_API int32_t SD_CDECL sd_fax_align_update(
     int32_t locked = 0;
     int32_t step_detected = 0;
 
-    if (m == 2)
+    if (manual_fixed)
     {
         period = sd_clamp(nom * (1.0 + ppm * 1e-6), pmin, pmax);
         if (has_measurement)
@@ -955,6 +965,7 @@ SD_API int32_t SD_CDECL sd_fax_align_update(
         s->period = period;
         s->drift_ppm = drift;
         s->last_error = err_out;
+        s->last_line = line_index;
         *out_samples_per_line = period;
         *out_phase_nudge_samples = 0.0;
         *out_error_samples = err_out;
@@ -965,144 +976,178 @@ SD_API int32_t SD_CDECL sd_fax_align_update(
         return 0;
     }
 
+    /* Reset block history on a seek/restart or after a new lock. */
+    if (s->last_line >= 0.0 && line_index <= s->last_line + 1e-9)
+    {
+        s->block_lines = 0.0;
+        s->block_meas = 0.0;
+        s->block_qsum = 0.0;
+        s->fast_blocks = 4.0;
+    }
+    s->last_line = line_index;
+
+    int32_t target;
+    if (manual_auto)
+        target = (s->fast_blocks > 0.5) ? 4 : 20;
+    else if (m == 1)
+        target = (s->fast_blocks > 0.5) ? 6 : 20;
+    else
+        target = (s->fast_blocks > 0.5) ? 4 : 10;
+
+    /* Every emitted scanline advances the block clock, even through brief holdovers. */
+    s->block_lines += 1.0;
+
+    double raw_err = 0.0;
     if (!has_measurement)
     {
         s->miss_count += 1.0;
         if (s->miss_count > 1000000.0) s->miss_count = 1000000.0;
         missed = (int32_t)s->miss_count;
         locked = missed <= hold ? 1 : 0;
-        s->sign_run = 0.0;
         s->last_error = 0.0;
-        if (missed == hold + 1)
+        if (missed > hold)
         {
-            /* Just left holdover: drop stale pre-outage feedback for clean reacquisition. */
-            s->history_count = 0.0;
-            s->fast_acquire = 0.0;
-            s->prev_raw_error = 0.0;
+            s->block_lines = 0.0;
+            s->block_meas = 0.0;
+            s->block_qsum = 0.0;
         }
-        double drift = sd_clamp((period / nom - 1.0) * 1e6, -6000.0, 6000.0);
-        s->period = period;
-        s->drift_ppm = drift;
-        *out_samples_per_line = period;
-        *out_phase_nudge_samples = 0.0;
-        *out_error_samples = 0.0;
-        *out_drift_ppm = drift;
-        *out_missed = missed;
-        *out_locked = locked;
-        *out_step_detected = 0;
-        return 0;
-    }
-
-    s->miss_count = 0.0;
-    missed = 0;
-    locked = 1;
-    if (!sd_isfinite(phase_error_samples)) phase_error_samples = 0.0;
-    if (!sd_isfinite(measurement_quality)) measurement_quality = 0.5;
-    double q = sd_clamp(measurement_quality, 0.0, 1.0);
-    double weight = 0.35 + 0.65 * q;
-    double max_err = period * 0.0035;
-    double raw_err = sd_clamp(phase_error_samples, -max_err, max_err);
-    err_out = raw_err;
-
-    double step_thr = sd_max(0.30, period * 0.00055);
-    if (m == 1) step_thr *= 1.5;
-    int32_t same = s->sign_run > 0.5 &&
-        ((raw_err > 0.0 && s->prev_raw_error > 0.0) ||
-         (raw_err < 0.0 && s->prev_raw_error < 0.0));
-    double ae = sd_abs(raw_err);
-    if (ae > step_thr && same)
-        s->sign_run += 1.0;
-    else if (ae > step_thr)
-        s->sign_run = 1.0;
-    else
-        s->sign_run = 0.0;
-    int32_t need_run = (m == 1) ? 3 : 2;
-    if (s->sign_run >= (double)need_run)
-    {
-        step_detected = 1;
-        s->history_count = 0.0;
-        s->fast_acquire = 6.0;
-        s->sign_run = 0.0;
-    }
-    s->prev_raw_error = raw_err;
-
-    int32_t hc = (int32_t)s->history_count;
-    if (hc < 0 || hc > SD_MAX_HIST) hc = 0;
-    if (hc > 0 && line_index <= s->last_line + 1e-9) hc = 0;
-    if (hc >= SD_MAX_HIST)
-    {
-        for (int32_t i = 1; i < SD_MAX_HIST; i++)
+        if (missed > hold || (int32_t)s->block_lines < target)
         {
-            s->h_line[i - 1] = s->h_line[i];
-            s->h_err[i - 1] = s->h_err[i];
-            s->h_weight[i - 1] = s->h_weight[i];
+            double drift = sd_clamp((period / nom - 1.0) * 1e6, -6000.0, 6000.0);
+            s->period = period;
+            s->drift_ppm = drift;
+            *out_samples_per_line = period;
+            *out_phase_nudge_samples = 0.0;
+            *out_error_samples = 0.0;
+            *out_drift_ppm = drift;
+            *out_missed = missed;
+            *out_locked = locked;
+            *out_step_detected = 0;
+            return 0;
         }
-        hc = SD_MAX_HIST - 1;
     }
-    s->h_line[hc] = line_index;
-    s->h_err[hc] = raw_err;
-    s->h_weight[hc] = weight;
-    hc++;
-    s->history_count = (double)hc;
-    s->last_line = line_index;
-    s->last_quality = q;
-
-    double robust_err = raw_err;
-    double fit_q = 0.5;
-    if (hc >= 2)
-    {
-        double max_slope = sd_max(0.05, period * 0.00008);
-        double huber_k = (m == 1) ? 1.0 : 1.5;
-        double slope = 0.0, val = raw_err, med_res = 0.0;
-        sd_robust_fit(
-            s->h_line, s->h_err, s->h_weight, hc, line_index,
-            max_slope, huber_k, 0.20, &slope, &val, &med_res);
-        if (sd_isfinite(val)) robust_err = sd_clamp(val, -max_err, max_err);
-        double tol = sd_max(0.40, period * 0.0012);
-        fit_q = 1.0 - med_res / (tol * 3.0);
-        fit_q = sd_clamp(fit_q, 0.0, 1.0);
-        if (hc < 3) fit_q *= 0.6;
-    }
-
-    double fast = s->fast_acquire > 0.5 ? 1.0 : 0.0;
-    double mode_scale = (m == 1) ? 0.45 : 1.0;
-    if (fast > 0.5) mode_scale *= (m == 1) ? 1.30 : 1.45;
-    double qgate = 0.45 + 0.55 * q;
-    double alpha_base = quality_level == 2 ? 0.075 : 0.055;
-    double beta_base = quality_level == 2 ? 0.0024 : 0.0018;
-    int32_t lw = line_width < 64 ? 1810 : line_width;
-    double max_step = (period / (double)lw) * ((m == 1) ? 0.35 : 0.65);
-    if (fast > 0.5) max_step *= (m == 1) ? 1.25 : 1.45;
-
-    double nudge_raw = alpha_base * gain * mode_scale * qgate * robust_err;
-    nudge = sd_clamp(nudge_raw, -max_step, max_step);
-
-    double ff_base;
-    if (m == 1)
-        ff_base = fast > 0.5 ? 0.09 : 0.04;
     else
-        ff_base = fast > 0.5 ? 0.25 : 0.14;
-    double ff = ff_base * gain * (0.55 + 0.45 * fit_q) * qgate;
-    ff = sd_clamp(ff, 0.0, 0.55);
-    double beta = beta_base * gain * ((m == 1) ? 0.45 : 1.0) * weight * qgate;
-    period += (beta + ff) * robust_err;
-    period = sd_clamp(period, pmin, pmax);
+    {
+        s->miss_count = 0.0;
+        missed = 0;
+        locked = 1;
+        if (!sd_isfinite(phase_error_samples)) phase_error_samples = 0.0;
+        if (!sd_isfinite(measurement_quality)) measurement_quality = 0.5;
+        double q = sd_clamp(measurement_quality, 0.0, 1.0);
+        double max_err = nom * 0.007;
+        raw_err = sd_clamp(phase_error_samples, -max_err, max_err);
+        err_out = raw_err;
+
+        /* Store this line's residual shift as one sample in the current block. */
+        if (s->block_meas < (double)SD_FAX_BLOCK_MAX && q >= 0.25)
+        {
+            int32_t mi = (int32_t)s->block_meas;
+            s->block_shifts[mi] = raw_err;
+            s->block_weights[mi] = q;
+            s->block_meas += 1.0;
+            s->block_qsum += q;
+        }
+
+        if ((int32_t)s->block_lines < target)
+        {
+            double drift = sd_clamp((period / nom - 1.0) * 1e6, -6000.0, 6000.0);
+            s->period = period;
+            s->drift_ppm = drift;
+            s->last_error = raw_err;
+            *out_samples_per_line = period;
+            *out_phase_nudge_samples = 0.0;
+            *out_error_samples = raw_err;
+            *out_drift_ppm = drift;
+            *out_missed = 0;
+            *out_locked = 1;
+            *out_step_detected = 0;
+            return 0;
+        }
+    }
+
+    /* Complete block: robust median shift, slow period update, and a single
+       residual phase correction. This avoids per-line correlation jitter. */
+    int32_t meas_count = (int32_t)s->block_meas;
+    double med = 0.0;
+    double q_avg = 0.0;
+    double single_meas_scale = 1.0;
+    if (meas_count >= 3)
+    {
+        med = sd_fax_median(s->block_shifts, meas_count);
+        q_avg = sd_clamp(s->block_qsum / (double)meas_count, 0.0, 1.0);
+    }
+    else if (meas_count == 2)
+    {
+        if (sd_abs(s->block_shifts[0] - s->block_shifts[1]) <= nom * 0.0020)
+        {
+            med = 0.5 * (s->block_shifts[0] + s->block_shifts[1]);
+            q_avg = sd_clamp(s->block_qsum * 0.5, 0.0, 1.0);
+        }
+        else
+        {
+            q_avg = 0.0;
+        }
+    }
+    else if (meas_count == 1 && s->block_weights[0] >= 0.72)
+    {
+        med = s->block_shifts[0];
+        q_avg = s->block_weights[0];
+        single_meas_scale = 0.5;
+    }
+    else
+    {
+        q_avg = 0.0;
+    }
+
+    int32_t was_fast = (s->fast_blocks > 0.5) ? 1 : 0;
+    s->block_lines = 0.0;
+    s->block_meas = 0.0;
+    s->block_qsum = 0.0;
+    if (s->fast_blocks > 0.0) s->fast_blocks -= 1.0;
+    if (s->fast_blocks < 0.0) s->fast_blocks = 0.0;
+
+    if (q_avg > 0.0)
+    {
+        double p_gain;
+        if (manual_auto)
+            p_gain = was_fast ? 0.90 : 0.14;
+        else if (m == 1)
+            p_gain = was_fast ? 0.70 : 0.18;
+        else
+            p_gain = was_fast ? 0.85 : 0.35;
+        p_gain *= gain * (0.55 + 0.45 * q_avg) * single_meas_scale;
+        p_gain = sd_clamp(p_gain, 0.0, 0.95);
+
+        period = sd_clamp(period + p_gain * med, pmin, pmax);
+
+        if (m != 2 || manual_auto)
+        {
+            /* Correct only the residual period error for the next line so it
+               aligns with the last emitted line. Never snap back to the block
+               start: that creates a visible sawtooth every block. */
+            if (m != 2 || was_fast)
+            {
+                double phase_corr = (1.0 - p_gain) * med;
+                double max_nudge = nom * ((was_fast || manual_auto) ? 0.015 : 0.004);
+                nudge = sd_clamp(phase_corr, -max_nudge, max_nudge);
+            }
+        }
+        step_detected = (sd_abs(med) > nom * 0.0005) ? 1 : 0;
+    }
+
     double drift = sd_clamp((period / nom - 1.0) * 1e6, -6000.0, 6000.0);
-
     s->period = period;
     s->drift_ppm = drift;
-    s->filtered_error = robust_err;
+    s->filtered_error = med;
     s->last_error = raw_err;
-    s->residual_scale = 1.0;
-    if (s->fast_acquire > 0.0) s->fast_acquire -= 1.0;
-    if (s->fast_acquire < 0.0) s->fast_acquire = 0.0;
+    s->last_quality = q_avg;
 
     *out_samples_per_line = period;
     *out_phase_nudge_samples = nudge;
-    *out_error_samples = robust_err;
+    *out_error_samples = (q_avg > 0.0) ? med : raw_err;
     *out_drift_ppm = drift;
-    *out_missed = 0;
-    *out_locked = 1;
+    *out_missed = missed;
+    *out_locked = locked;
     *out_step_detected = step_detected;
     return 0;
 }

@@ -103,6 +103,7 @@ internal sealed class DecoderPanel : UserControl
     private readonly ThemedComboBox _variantCombo;
     private readonly Label _qualityLabel;
     private readonly ThemedComboBox _qualityCombo;
+    private readonly ActionButton _lockModeButton;
 
     // Decoded Output Card
     private readonly SectionCard _outputCard;
@@ -217,13 +218,21 @@ internal sealed class DecoderPanel : UserControl
         _qualityCombo = new ThemedComboBox();
         _qualityCombo.SelectedIndexChanged += OnVariantOrQualityChanged;
 
+        _lockModeButton = new ActionButton
+        {
+            Kind = ButtonKind.Default,
+            Visible = false
+        };
+        _lockModeButton.Click += OnLockDetectedModeClicked;
+
         _receiverCard.Controls.AddRange(new Control[]
         {
             _offlineLabel,
             _startButton, _pauseButton, _resetButton,
             _categoryLabel, _categoryCombo,
             _variantLabel, _variantCombo,
-            _qualityLabel, _qualityCombo
+            _qualityLabel, _qualityCombo,
+            _lockModeButton
         });
 
         // 5. Decoded Output Card (omitted in standalone StudioSession where LiveViewerControl renders output)
@@ -669,6 +678,21 @@ internal sealed class DecoderPanel : UserControl
         SetControlEnabled(_inputKindCombo, !snap.Importing);
         SetControlEnabled(_sampleRateCombo, !snap.Importing && GetSelectedInputKind() != InputKind.Wav);
         SetControlEnabled(_cancelImportButton, snap.Importing);
+        Mode detectedMode = snap.Mode;
+        bool canLockDetected = CanLockToDetectedMode(_selectedMode, snap);
+        if (_lockModeButton.Visible != canLockDetected)
+        {
+            _lockModeButton.Visible = canLockDetected;
+            layoutNeeded = true;
+        }
+
+        if (canLockDetected)
+        {
+            SetControlText(_lockModeButton, UiStrings.BtnLockDetected(_lang, detectedMode));
+            _toolTip.SetToolTip(_lockModeButton, UiStrings.TooltipLockDetected(_lang, detectedMode));
+            SetControlEnabled(_lockModeButton, !snap.Importing);
+        }
+
         bool isTvMode = ModeRules.IsTv(_selectedMode);
         _importCard.StatusText = snap.Importing
             ? UiStrings.StatusImporting(_lang)
@@ -955,6 +979,101 @@ internal sealed class DecoderPanel : UserControl
         PopulateSelectorsAndStrings();
         RenderSnapshot(_latestSnapshot, forceUpdate: true);
         PerformStackLayout();
+    }
+
+    private static bool CanLockToDetectedMode(Mode selectedMode, Snapshot snap)
+    {
+        Mode detectedMode = snap.Mode;
+        if (snap.Provisional ||
+            !Enum.IsDefined(detectedMode) ||
+            detectedMode == Mode.Auto ||
+            detectedMode == Mode.LiveDigitalTv ||
+            ModeRules.IsFamily(detectedMode) ||
+            ModeRules.IsTv(detectedMode))
+        {
+            return false;
+        }
+
+        if (selectedMode == Mode.Auto)
+        {
+            return true;
+        }
+
+        if (!ModeRules.IsFamily(selectedMode))
+        {
+            return false;
+        }
+
+        return UiStrings.GetModeFamily(selectedMode) == UiStrings.GetModeFamily(detectedMode);
+    }
+
+    private void OnLockDetectedModeClicked(object? sender, EventArgs e)
+    {
+        Snapshot snap = _latestSnapshot;
+        Mode target = snap.Mode;
+        if (!CanLockToDetectedMode(_selectedMode, snap))
+        {
+            return;
+        }
+
+        _localError = null;
+        _saveFeedbackText = null;
+
+        bool locked;
+        try
+        {
+            locked = _receiver.LockMode(target);
+            if (!locked && _receiver is Receiver or StudioSession)
+            {
+                PollAndRender(forceUpdate: true);
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            _localError = ex.Message;
+            PollAndRender(forceUpdate: true);
+            return;
+        }
+
+        _selectedMode = target;
+        _selectedFamily = UiStrings.GetModeFamily(target);
+
+        bool isTv = ModeRules.IsTv(target);
+        _suppressEvents = true;
+        try
+        {
+            for (int i = 0; i < _categoryCombo.Items.Count; i++)
+            {
+                if (_categoryCombo.Items[i] is OptionItem<ModeFamily> familyItem &&
+                    familyItem.Value == _selectedFamily)
+                {
+                    _categoryCombo.SelectedIndex = i;
+                    break;
+                }
+            }
+
+            PopulateVariantCombo(_selectedFamily, target);
+            if (isTv != _importConfiguredForTv)
+            {
+                PopulateImportSelectors(isTv, modeChanged: true);
+            }
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+
+        SetControlEnabled(_variantCombo, !snap.Importing && UiStrings.GetFamilyModes(_selectedFamily).Length > 1);
+
+        if (locked)
+        {
+            PollAndRender(forceUpdate: true);
+        }
+        else
+        {
+            ExecuteReceiverAction(() => _receiver.SetOptions(_selectedMode, _selectedQuality));
+        }
     }
 
     private void OnCategoryChanged(object? sender, EventArgs e)
@@ -1709,6 +1828,7 @@ internal sealed class DecoderPanel : UserControl
         ActionButton[] bodyButtons =
         {
             _startButton, _pauseButton, _resetButton,
+            _lockModeButton,
             _saveButton, _openFolderButton, _archiveButton,
             _importButton, _cancelImportButton
         };
@@ -1883,7 +2003,18 @@ internal sealed class DecoderPanel : UserControl
             int qComboH = _qualityCombo.PreferredHeight;
             _qualityLabel.SetBounds(cardPad, ry, labelColW, qComboH);
             _qualityCombo.SetBounds(cardPad + labelColW + colGap, ry, fieldInputW, qComboH);
-            ry += qComboH + cardPad;
+            ry += qComboH;
+            if (_lockModeButton.Visible)
+            {
+                ry += rowGap;
+                _lockModeButton.SetBounds(cardPad, ry, innerW, btnH);
+                ry += btnH + cardPad;
+            }
+            else
+            {
+                ry += cardPad;
+            }
+
             _receiverCard.SetBounds(outerPad, y, cardW, ry);
             _receiverCard.ResumeLayout(false);
             y += ry + cardGap;

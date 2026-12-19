@@ -78,6 +78,8 @@ $script:MandatoryAppFiles = @(
     'SuperDecoder.Dsp.dll',
     'SuperDecoder.Ftx.dll',
     'coreclr.dll',
+    'LICENSE',
+    'THIRD_PARTY_NOTICES.md',
     'NOTICE.txt',
     'licenses/ft8_lib-LICENSE.txt',
     'licenses/ft8_lib-PATCHES.md',
@@ -475,7 +477,7 @@ function Assert-StagedArchitecture {
     if (-not $appArch) {
         throw (Localize-Message 'Unsupported app architecture. Use an x86, x64, or ARM64 package.' '不支持的应用架构。请使用 x86、x64 或 ARM64 安装包。')
     }
-    foreach ($nativeName in @('SuperDecoder.Dsp.dll', 'coreclr.dll')) {
+    foreach ($nativeName in @('SuperDecoder.Dsp.dll', 'SuperDecoder.Ftx.dll', 'coreclr.dll')) {
         $nativePath = [IO.Path]::Combine($StageDir, $nativeName)
         try {
             $nativeArch = Get-PeArchitecture $nativePath
@@ -933,7 +935,7 @@ try {
     }
 
     if ($UpdateOnly) {
-        $message = Localize-Message "Super Decoder app updated for $appArch." "已为 $appArch 更新 Super Decoder 应用。"
+        $message = Localize-Message "Super Decoder app updated for $appArch. Connector was not updated; close SDR# and run Install.cmd if upgrading from 2.0.0 or using analog TV." "已为 $appArch 更新 Super Decoder 应用。未更新 Connector 插件；如从 2.0.0 升级或需使用模拟电视，请先关闭 SDR# 后运行 Install.cmd。"
         $outputPath = $appExe
     } elseif ($AppOnly) {
         $message = Localize-Message "Super Decoder app installed for $appArch." "已为 $appArch 安装 Super Decoder 应用。"

@@ -189,8 +189,8 @@ internal static class ReleaseCheck
             heading = UiStrings.Pick(lang, "A newer version is available", "发现新版本");
             icon = TaskDialogIcon.Information;
             body = lang == UiLanguage.ZhHans
-                ? $"当前版本：{currentText}\n最新版本：{latestText}\n本机适用安装包：{assetName}\n\n升级步骤：\n1. 打开下载页面获取 {assetName}。\n2. 退出 Super Decoder 应用。\n3. 将新下载的 ZIP 完整解压到新目录。\n4. 运行 Update.cmd 升级应用，卡片与设置数据会保留；若发布说明提到 Connector 插件有变更，请关闭 SDR# 后改为运行 Install.cmd。"
-                : $"Current version: {currentText}\nLatest version: {latestText}\nPackage for this PC: {assetName}\n\nTo upgrade:\n1. Download {assetName} from the Releases page.\n2. Exit Super Decoder.\n3. Extract the entire fresh ZIP archive.\n4. Run Update.cmd to upgrade the app while preserving your cards and settings. If Connector also changed, close SDR# and run Install.cmd instead.";
+                ? $"当前版本：{currentText}\n最新版本：{latestText}\n本机适用安装包：{assetName}\n\n升级步骤：\n1. 打开下载页面获取 {assetName}。\n2. 退出 Super Decoder 应用。\n3. 将新下载的 ZIP 完整解压到新目录。\n4. 运行 Update.cmd 仅升级应用（卡片与设置会保留）；从 2.0.0 升级、启用模拟电视或 Connector 有变更时，请先关闭 SDR# 后运行 Install.cmd。"
+                : $"Current version: {currentText}\nLatest version: {latestText}\nPackage for this PC: {assetName}\n\nTo upgrade:\n1. Download {assetName} from the Releases page.\n2. Exit Super Decoder.\n3. Extract the entire fresh ZIP archive.\n4. Run Update.cmd to upgrade the app only (cards and settings preserved). When upgrading from 2.0.0, enabling analog TV, or when Connector changed, close SDR# and run Install.cmd instead.";
         }
         else
         {

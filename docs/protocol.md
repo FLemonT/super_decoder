@@ -1,4 +1,6 @@
-# Super Decoder v2 · SDB2 桥接协议
+# Super Decoder v2.2.0 · SDB2 桥接协议
+
+[简体中文 README](../README.md) · [English guide](English.md) · [架构说明](architecture.md) · [验证记录](validation.md)
 
 ## 组件边界
 

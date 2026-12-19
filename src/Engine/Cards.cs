@@ -767,6 +767,9 @@ internal static partial class Cards
         Mode.Rtty75 => new("RTTY 75 Bd", "无线电传打字", "Radio Teletype (Baudot)"),
         Mode.Bpsk31 => new("BPSK31", "二进制相移键控", "Binary Phase-Shift Keying"),
         Mode.Bpsk63 => new("BPSK63", "二进制相移键控", "Binary Phase-Shift Keying"),
+        Mode.Bpsk125 => new("BPSK125", "二进制相移键控", "Binary Phase-Shift Keying"),
+        Mode.Bpsk250 => new("BPSK250", "二进制相移键控", "Binary Phase-Shift Keying"),
+        Mode.Navtex => new("NAVTEX (SITOR-B)", "海事电传 (CCIR 476)", "Maritime Safety Information Broadcast"),
         Mode.Ax25 => new("AX.25 Packet", "分组无线电数据", "AX.25 Packet Radio"),
         Mode.Dtmf => new("DTMF", "双音多频", "Dual-tone multi-frequency"),
         _ => new(mode.ToString(), "数字无线电模式", "Digital Radio Mode")

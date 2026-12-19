@@ -16,6 +16,7 @@ internal static class CwLiveChecks
         ArbitrarySplitChecks(check);
         SilenceTailFinalCharChecks(check);
         VeryLowGainChecks(check);
+        LowGain48kPrefixChecks(check);
         OffsetAndReacquireChecks(check);
         PureNoiseRejectionChecks(check);
     }
@@ -204,6 +205,46 @@ internal static class CwLiveChecks
                 check(ok,
                     $"CW very low gain {gain:0.####} ({mode}, no Flush): mid=[{mid.Text.Trim()}], end=[{end.Text.Trim()}]");
             }
+        }
+    }
+
+    private static void LowGain48kPrefixChecks(Action<bool, string> check)
+    {
+        const string expected = "SOS SOS SOS SOS";
+        var silentBlock = new float[480];
+        var cwSrc = new Signals(noise: 0.03, rate: 48000);
+        cwSrc.Morse(700, 18);
+        float[] scaled = Scale(cwSrc.Samples(), 0.005f);
+
+        foreach (Mode mode in new[] { Mode.CW, Mode.Auto })
+        {
+            var results = new Results(mode);
+            var bank = new Bank(mode, Quality.Balanced, results);
+            var converter = new AudioConverter(48000, bank);
+
+            for (int i = 0; i < 12; i++)
+            {
+                converter.Push(silentBlock);
+            }
+
+            for (int pos = 0; pos < scaled.Length; pos += 1920)
+            {
+                int n = Math.Min(1920, scaled.Length - pos);
+                converter.Push(scaled.AsSpan(pos, n));
+            }
+
+            Snapshot snap = ReadLive(results);
+            Diagnostics diag = bank.Metrics.Read();
+            string text = snap.Text.Trim();
+            bool ok = snap.Mode == Mode.CW &&
+                      snap.CanSave &&
+                      text == expected &&
+                      diag.TrackedMode == Mode.CW &&
+                      diag.Locked &&
+                      diag.PitchHz is >= 620.0 and <= 760.0 &&
+                      diag.Wpm is >= 13.0 and <= 23.0;
+            check(ok,
+                $"桥接低增益 48 kHz CW 实时首字符精确匹配 / CW 48 kHz AudioConverter low-gain 0.005 exact prefix ({mode}, no Flush): text=[{text}], mode={snap.Mode}, locked={diag.Locked}, pitch={diag.PitchHz:F0}, wpm={diag.Wpm:F1}");
         }
     }
 

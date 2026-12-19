@@ -74,8 +74,8 @@ internal sealed class FaxDecoder : IDecoder
         ReceivingImage
     }
 
-    // --- Immutable Configuration ---
-    private readonly Mode _requestedMode;
+    // --- Configuration ---
+    private int _requestedMode;
     private readonly Quality _quality;
     private readonly ISink _sink;
     private readonly Tuning _tuning;
@@ -87,7 +87,7 @@ internal sealed class FaxDecoder : IDecoder
     private readonly double _phaseMs;
     private readonly bool _headerlessEnabled;
     private readonly bool _antiTearEnabled;
-    private readonly bool _isAuto;
+    private volatile bool _isAuto;
     private readonly bool _disabled;
     private readonly float[] _iqFir;
     private readonly int _iqHalfTaps;
@@ -211,12 +211,17 @@ internal sealed class FaxDecoder : IDecoder
     private readonly int[] _argbLine = new int[LineWidth];
     private readonly double[] _timingState = new double[NativeTiming.StateDoubles];
     private double _timingLine;
+    private double _pendingMarginTrimSamples;
     private Mode _lastReportedMode = Mode.Auto;
     private double _lastReportedConfidence = -1.0;
+
+    private bool FixedManualClock =>
+        _alignment == AlignmentMode.Manual && Math.Abs(_clockPpm) >= 0.5;
 
     private void ResetTimingState()
     {
         _timingLine = 0.0;
+        _pendingMarginTrimSamples = 0.0;
         NativeTiming.FaxReset(
             _timingState,
             _nominalSamplesPerLine,
@@ -229,7 +234,7 @@ internal sealed class FaxDecoder : IDecoder
 
     public FaxDecoder(Mode mode, Quality quality, ISink sink, Tuning? tuning = null, Telemetry? metrics = null)
     {
-        _requestedMode = mode;
+        _requestedMode = (int)mode;
         _quality = quality;
         _sink = sink;
         _tuning = tuning ?? new Tuning();
@@ -248,7 +253,7 @@ internal sealed class FaxDecoder : IDecoder
             _disabled = false;
             _activeMode = mode;
             _nominalSamplesPerLine = GetNominalSamplesPerLine(mode);
-            _samplesPerLine = _alignment == AlignmentMode.Manual
+            _samplesPerLine = FixedManualClock
                 ? _nominalSamplesPerLine * (1.0 + _clockPpm * 1e-6)
                 : _nominalSamplesPerLine;
             _state = DecoderState.ReceivingImage;
@@ -730,6 +735,17 @@ internal sealed class FaxDecoder : IDecoder
         }
     }
 
+    internal void LockTo(Mode target)
+    {
+        if (target is not (Mode.Fax60 or Mode.Fax90 or Mode.Fax120 or Mode.Fax240))
+        {
+            return;
+        }
+
+        Volatile.Write(ref _requestedMode, (int)target);
+        _isAuto = false;
+    }
+
     // ============================================================================================
     // Stage 3: Real-Time Phasing Pulse Tracker & Exact Linear-Regression LPM / Phase Lock
     // ============================================================================================
@@ -878,7 +894,7 @@ internal sealed class FaxDecoder : IDecoder
         int candIdx = -1;
         for (int c = 0; c < CandidateModes.Length; c++)
         {
-            if (!_isAuto && CandidateModes[c] != _requestedMode)
+            if (!_isAuto && CandidateModes[c] != (Mode)Volatile.Read(ref _requestedMode))
             {
                 continue;
             }
@@ -963,7 +979,7 @@ internal sealed class FaxDecoder : IDecoder
         {
             _activeMode = matchedMode;
             _nominalSamplesPerLine = nominal;
-            _samplesPerLine = _alignment == AlignmentMode.Manual
+            _samplesPerLine = FixedManualClock
                 ? nominal * (1.0 + _clockPpm * 1e-6)
                 : estPeriod;
             ResetTimingState();
@@ -980,7 +996,7 @@ internal sealed class FaxDecoder : IDecoder
         else
         {
             // Manual mode: lines have been streaming immediately; refine period & phase and arm page-top wrap on image start.
-            _samplesPerLine = _alignment == AlignmentMode.Manual
+            _samplesPerLine = FixedManualClock
                 ? _nominalSamplesPerLine * (1.0 + _clockPpm * 1e-6)
                 : estPeriod;
             ResetTimingState();
@@ -1202,7 +1218,7 @@ internal sealed class FaxDecoder : IDecoder
         // Lock onto headerless WEFAX transmission and rewind _readCursor to the start of the buffered valid signal!
         _activeMode = winner;
         _nominalSamplesPerLine = CandidateNominalSamples[bestIdx];
-        _samplesPerLine = _alignment == AlignmentMode.Manual
+        _samplesPerLine = FixedManualClock
             ? _nominalSamplesPerLine * (1.0 + _clockPpm * 1e-6)
             : bestPeriodSamples[bestIdx];
         ResetTimingState();
@@ -1958,6 +1974,12 @@ internal sealed class FaxDecoder : IDecoder
 
     private void UpdateDriftAndAntiTearPll()
     {
+        // Any margin trim applied after the previous line shifts only the immediately
+        // following line's measured residual; undo that known step before reporting
+        // line-to-line velocity to the period estimator.
+        double appliedMarginTrim = _pendingMarginTrimSamples;
+        _pendingMarginTrimSamples = 0.0;
+
         // Build 362-bin (5 px/bin) profile for 4-quarter sub-pixel consensus correlation.
         for (int b = 0; b < CorrProfileBins; b++)
         {
@@ -2020,7 +2042,7 @@ internal sealed class FaxDecoder : IDecoder
 
                 // Verify inter-quarter agreement (reject if quarters disagree wildly due to diagonal pattern).
                 double spread = qShifts[validQuarters - 1] - qShifts[0];
-                if (spread < 1.35 && Math.Abs(medianBins) <= 1.75)
+                if (spread < 1.35 && Math.Abs(medianBins) <= 2.25)
                 {
                     double pixelsPerBin = (double)LineWidth / CorrProfileBins; // 5.0 px/bin
                     double samplesPerPixel = _samplesPerLine / LineWidth;
@@ -2043,36 +2065,18 @@ internal sealed class FaxDecoder : IDecoder
             }
         }
 
-        // Stationary dead-sector margin anchor near x = 0 provides absolute long-term vertical straightness.
-        if (_hasAnchorMargin && TryMeasureMarginAnchorErrorSamples(out double marginErrSamples))
-        {
-            phaseErrSamples = hasMeasurement
-                ? 0.55 * marginErrSamples + 0.45 * phaseErrSamples
-                : marginErrSamples;
-            hasMeasurement = true;
-        }
-        else if (_hasAnchorMargin)
-        {
-            CaptureOrUpdateMarginTemplate(learningRate: 0.12f);
-        }
-
-        // Blend previous correlation reference (70% current, 30% history) to damp single-line noise jitter.
-        if (!_hasPrevCorrProfile)
-        {
-            Array.Copy(_currCorrProfile, _prevCorrProfile, CorrProfileBins);
-            _hasPrevCorrProfile = true;
-        }
-        else
-        {
-            for (int b = 0; b < CorrProfileBins; b++)
-            {
-                _prevCorrProfile[b] = 0.70f * _currCorrProfile[b] + 0.30f * _prevCorrProfile[b];
-            }
-        }
+        // Use the immediately preceding scanline as the correlation reference.
+        // A multi-line blend lags the local shift and creates a phase-loop limit cycle.
+        Array.Copy(_currCorrProfile, _prevCorrProfile, CorrProfileBins);
+        _hasPrevCorrProfile = true;
 
         if (!hasMeasurement)
         {
             measurementQuality = 0.0;
+        }
+        else
+        {
+            phaseErrSamples += appliedMarginTrim;
         }
 
         double samplesPerLine = _samplesPerLine;
@@ -2102,13 +2106,57 @@ internal sealed class FaxDecoder : IDecoder
             if (hasMeasurement)
             {
                 _readCursor += phaseNudge;
-                _samplesPerLine = _alignment == AlignmentMode.Manual
+                _samplesPerLine = FixedManualClock
                     ? _nominalSamplesPerLine * (1.0 + _clockPpm * 1e-6)
                     : samplesPerLine;
             }
 
+            // Stationary dead-sector margin anchor near x = 0 provides a slow absolute
+            // phase trim only. It is deliberately kept out of the period/phase block
+            // estimator: an absolute position error is not a line-to-line velocity.
+            if (_alignment != AlignmentMode.Manual && _hasAnchorMargin &&
+                TryMeasureMarginAnchorErrorSamples(out double marginErrSamples))
+            {
+                double limit = _samplesPerLine * 0.00035;
+                double trim = Math.Clamp(marginErrSamples * 0.015, -limit, limit);
+                if (double.IsFinite(trim))
+                {
+                    _readCursor += trim;
+                    _pendingMarginTrimSamples = trim;
+                }
+            }
+
             _telemetry?.Alignment(_activeMode, driftPpm, errorSamples / 12.0, missed, locked != 0);
         }
+    }
+
+    private double FractionalCorrelation(int start, int length, double lag, double meanPrev, double varPrev)
+    {
+        double sumC = 0.0, sumCC = 0.0, sumPC = 0.0;
+        double basePos = start + lag;
+        for (int i = 0; i < length; i++)
+        {
+            double pos = basePos + i;
+            int idx = (int)Math.Floor(pos);
+            double frac = pos - idx;
+            double c = _currCorrProfile[idx] * (1.0 - frac) + _currCorrProfile[idx + 1] * frac;
+            double p = _prevCorrProfile[start + i];
+            sumC += c;
+            sumCC += c * c;
+            sumPC += p * c;
+        }
+
+        double meanCurr = sumC / length;
+        double varCurr = sumCC - length * meanCurr * meanCurr;
+        if (varCurr <= 1e-12)
+        {
+            return 0.0;
+        }
+
+        // sum(P - meanP) == 0, so cov = sum(P*C) - meanP*sum(C).
+        double xy = sumPC - meanPrev * sumC;
+        double denom = Math.Sqrt(varPrev * varCurr);
+        return denom > 1e-9 ? xy / denom : 0.0;
     }
 
     private bool TryMeasureSegmentSubBinShift(int start, int length, int radius, out double shiftBins, out double peakCorr)
@@ -2125,23 +2173,21 @@ internal sealed class FaxDecoder : IDecoder
         meanPrev /= length;
         meanCurr /= length;
 
-        double varPrev = 0.0, varCurr = 0.0;
+        double varPrev0 = 0.0, varCurr0 = 0.0;
         for (int i = 0; i < length; i++)
         {
             double dp = _prevCorrProfile[start + i] - meanPrev;
             double dc = _currCorrProfile[start + i] - meanCurr;
-            varPrev += dp * dp;
-            varCurr += dc * dc;
+            varPrev0 += dp * dp;
+            varCurr0 += dc * dc;
         }
 
         // Skip flat featureless regions (e.g. blank white ocean) where shift is unobservable.
-        if (varPrev < length * 0.0012 || varCurr < length * 0.0012)
+        if (varPrev0 < length * 0.0012 || varCurr0 < length * 0.0012)
         {
             return false;
         }
 
-        Span<double> corr = stackalloc double[7]; // supports radius <= 3
-        int mid = radius;
         int bestLag = 0;
         double bestR = -1.0;
 
@@ -2158,7 +2204,6 @@ internal sealed class FaxDecoder : IDecoder
             }
             double denom = Math.Sqrt(xx * yy);
             double r = denom > 1e-9 ? xy / denom : 0.0;
-            corr[lag + mid] = r;
             if (r > bestR)
             {
                 bestR = r;
@@ -2171,21 +2216,41 @@ internal sealed class FaxDecoder : IDecoder
             return false;
         }
 
-        double subLag = bestLag;
-        if (bestLag > -radius && bestLag < radius)
+        // Refine sub-bin shift with continuous linear interpolation of the current
+        // profile. Parabolic interpolation over integer 5-px bins is biased by the
+        // sub-pixel phase of sharp vertical edges, which otherwise drifts the
+        // period estimate by tens of ppm and skews long pages.
+        Span<double> fracValues = stackalloc double[5];
+        Span<int> fracOffsets = [-2, -1, 0, 1, 2];
+        int bestFracIdx = 2;
+        double bestFracR = -2.0;
+        for (int k = 0; k < 5; k++)
         {
-            double c0 = corr[bestLag - 1 + mid];
-            double c1 = corr[bestLag + mid];
-            double c2 = corr[bestLag + 1 + mid];
+            double frac = fracOffsets[k] * 0.25;
+            double r = FractionalCorrelation(start, length, bestLag + frac, meanPrev, varPrev0);
+            fracValues[k] = r;
+            if (r > bestFracR)
+            {
+                bestFracR = r;
+                bestFracIdx = k;
+            }
+        }
+
+        double subLag = bestLag + fracOffsets[bestFracIdx] * 0.25;
+        if (bestFracIdx > 0 && bestFracIdx < 4)
+        {
+            double c0 = fracValues[bestFracIdx - 1];
+            double c1 = fracValues[bestFracIdx];
+            double c2 = fracValues[bestFracIdx + 1];
             double denom = c0 - 2.0 * c1 + c2;
             if (Math.Abs(denom) > 1e-9)
             {
-                subLag += Math.Clamp(0.5 * (c0 - c2) / denom, -0.5, 0.5);
+                subLag += Math.Clamp(0.5 * (c0 - c2) / denom, -0.5, 0.5) * 0.25;
             }
         }
 
         shiftBins = subLag;
-        peakCorr = bestR;
+        peakCorr = Math.Clamp(bestFracR, 0.0, 1.0);
         return true;
     }
 
@@ -2237,7 +2302,7 @@ internal sealed class FaxDecoder : IDecoder
             varP += dp * dp;
         }
 
-        if (varT < 64.0 * 0.008 || varP < 64.0 * 0.008)
+        if (varT < 64.0 * 0.012 || varP < 64.0 * 0.012)
         {
             return false;
         }
@@ -2269,7 +2334,7 @@ internal sealed class FaxDecoder : IDecoder
             }
         }
 
-        if (bestR < 0.72)
+        if (bestR < 0.84)
         {
             return false;
         }
@@ -2288,9 +2353,9 @@ internal sealed class FaxDecoder : IDecoder
         }
 
         // Update template slowly when well-aligned.
-        if (Math.Abs(subLag) < 1.5)
+        if (Math.Abs(subLag) < 1.0)
         {
-            CaptureOrUpdateMarginTemplate(learningRate: 0.05f);
+            CaptureOrUpdateMarginTemplate(learningRate: 0.03f);
         }
 
         double shiftPixels = subLag * 2.0; // 2 pixels per margin bin
@@ -2310,6 +2375,8 @@ internal sealed class FaxDecoder : IDecoder
         _hasPrevCorrProfile = false;
         _hasMarginTemplate = false;
         _manualMarginChecked = false;
+        _pendingMarginTrimSamples = 0.0;
+        _timingLine = 0.0;
         if (resetPhasingFlag)
         {
             _phasedThisPage = false;

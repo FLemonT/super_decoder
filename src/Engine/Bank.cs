@@ -3,7 +3,7 @@ namespace SuperDecoder;
 // A manual selection actually removes all the other demodulators from the hot path.
 internal sealed class Bank : IDecoder
 {
-    private readonly IDecoder[] decoders;
+    private volatile IDecoder[] decoders;
     private readonly SignalAnalyzer analyzer;
     private readonly ImageAcquisition? acquisition;
     internal Results? Results { get; }
@@ -38,8 +38,10 @@ internal sealed class Bank : IDecoder
             selected.Add(new CwDecoder(mode, quality, sink, tuning, Metrics));
         if (auto || mode == Mode.RttyAuto || mode is >= Mode.Rtty45 and <= Mode.Rtty75)
             selected.Add(new RttyDecoder(auto || mode == Mode.RttyAuto ? Mode.Auto : mode, quality, sink));
-        if (auto || mode == Mode.BpskAuto || mode is Mode.Bpsk31 or Mode.Bpsk63)
+        if (auto || mode == Mode.BpskAuto || mode is >= Mode.Bpsk31 and <= Mode.Bpsk250)
             selected.Add(new PskDecoder(auto || mode == Mode.BpskAuto ? Mode.Auto : mode, quality, sink));
+        if (auto || mode == Mode.Navtex)
+            selected.Add(new NavtexDecoder(mode == Mode.Auto ? Mode.Auto : Mode.Navtex, quality, sink));
         if (auto || mode == Mode.Ax25)
             selected.Add(new PacketDecoder(mode, quality, sink));
         if (auto || mode == Mode.Dtmf)
@@ -49,6 +51,48 @@ internal sealed class Bank : IDecoder
         if (selected.Count == 0) throw new ArgumentOutOfRangeException(nameof(mode));
         decoders = selected.ToArray();
         analyzer = new SignalAnalyzer(tuning, Metrics);
+    }
+
+    internal void LockTo(Mode target)
+    {
+        IDecoder[] current = decoders;
+        IDecoder? keep = null;
+        foreach (IDecoder decoder in current)
+        {
+            bool match = decoder switch
+            {
+                SstvDecoder => target is >= Mode.Martin1 and <= Mode.PD290,
+                FaxDecoder => target is >= Mode.Fax60 and <= Mode.Fax240,
+                CwDecoder => target == Mode.CW,
+                RttyDecoder => target is >= Mode.Rtty45 and <= Mode.Rtty75,
+                PskDecoder => target is >= Mode.Bpsk31 and <= Mode.Bpsk250,
+                NavtexDecoder => target == Mode.Navtex,
+                PacketDecoder => target == Mode.Ax25,
+                DtmfDecoder => target == Mode.Dtmf,
+                FtxDecoder => target is Mode.Ft8 or Mode.Ft4,
+                _ => false
+            };
+            if (match)
+            {
+                keep = decoder;
+                break;
+            }
+        }
+
+        if (keep is not null)
+        {
+            if (keep is SstvDecoder sstv)
+            {
+                sstv.LockTo(target);
+            }
+            else if (keep is FaxDecoder fax)
+            {
+                fax.LockTo(target);
+            }
+            decoders = [keep];
+        }
+
+        acquisition?.Retire();
     }
 
     public void Push(ReadOnlySpan<float> samples)
@@ -65,7 +109,8 @@ internal sealed class Bank : IDecoder
         foreach (float sample in scope) sum += sample * sample;
         Level = Math.Sqrt(sum / scope.Length);
         Volatile.Write(ref version, version + 1);
-        foreach (var decoder in decoders) decoder.Push(samples);
+        IDecoder[] current = decoders;
+        foreach (var decoder in current) decoder.Push(samples);
         acquisition?.PushFallback(samples);
         History?.SetIdle(Results?.ResultIdle == true);
     }
@@ -84,7 +129,8 @@ internal sealed class Bank : IDecoder
 
     public void Flush()
     {
-        foreach (var decoder in decoders) decoder.Flush();
+        IDecoder[] current = decoders;
+        foreach (var decoder in current) decoder.Flush();
         acquisition?.FlushFallback();
         History?.SetIdle(Results?.ResultIdle == true);
     }

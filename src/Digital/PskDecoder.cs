@@ -4,8 +4,9 @@ using static SuperDecoder.DigitalDsp;
 
 namespace SuperDecoder;
 
-// BPSK31 / BPSK63, centered at 1 kHz. Integrate one carrier cycle, then form a sliding
-// symbol sum. Its strongest eye opening supplies timing. Phase differences recover bits.
+// BPSK31 / BPSK63 / BPSK125 / BPSK250, centered at 1 kHz. Integrate one carrier
+// cycle, then form a sliding symbol sum. Its strongest eye opening supplies timing.
+// Phase differences recover bits.
 internal sealed class PskDecoder : IDecoder
 {
     private readonly Channel[] channels;
@@ -16,9 +17,18 @@ internal sealed class PskDecoder : IDecoder
     public PskDecoder(Mode mode,Quality quality,ISink sink)
     {
         channels=mode==Mode.Auto
-            ? [new(32,Mode.Bpsk31,sink,true),new(16,Mode.Bpsk63,sink,true)]
-            : [new(mode==Mode.Bpsk31?32:16,mode,sink,false)];
+            ? [new(32,Mode.Bpsk31,sink,true),new(16,Mode.Bpsk63,sink,true),
+               new(8,Mode.Bpsk125,sink,true),new(4,Mode.Bpsk250,sink,true)]
+            : [new(CyclesPerSymbol(mode),mode,sink,false)];
     }
+    private static int CyclesPerSymbol(Mode mode) => mode switch
+    {
+        Mode.Bpsk31 => 32,
+        Mode.Bpsk63 => 16,
+        Mode.Bpsk125 => 8,
+        Mode.Bpsk250 => 4,
+        _ => throw new ArgumentOutOfRangeException(nameof(mode))
+    };
     public void Push(ReadOnlySpan<float> samples)
     {
         foreach(float s in samples)

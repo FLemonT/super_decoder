@@ -136,8 +136,17 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
     private readonly Quality _quality = quality;
     private readonly ISink _sink = sink;
     private readonly bool _freeRun = freeRun;
-    private readonly int _fixedModeIndex = freeRun && IsAutoMode(mode) ? FindModeIndex(Mode.Martin1) : FindModeIndex(mode);
+    private volatile int _fixedModeIndex = freeRun && IsAutoMode(mode) ? FindModeIndex(Mode.Martin1) : FindModeIndex(mode);
     private readonly bool _unsupportedMode = !IsAutoMode(mode) && FindModeIndex(mode) < 0;
+
+    internal void LockTo(Mode target)
+    {
+        int idx = FindModeIndex(target);
+        if (idx >= 0)
+        {
+            _fixedModeIndex = idx;
+        }
+    }
 
     // 6th-order Butterworth complex baseband lowpass (fc = 1050 Hz -> 650..2750 Hz RF passband, >51 dB image rejection).
     private ComplexBiquad _lp0 = new(1050.0, SampleRate, 2.0 * Math.Sin(Math.PI * 1.0 / 12.0));
@@ -580,8 +589,9 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
         if (pulseCount == 0)
             return false;
 
-        int startMode = _fixedModeIndex >= 0 ? _fixedModeIndex : 0;
-        int endMode = _fixedModeIndex >= 0 ? _fixedModeIndex : Modes.Length - 1;
+        int fixedModeIndex = _fixedModeIndex;
+        int startMode = fixedModeIndex >= 0 ? fixedModeIndex : 0;
+        int endMode = fixedModeIndex >= 0 ? fixedModeIndex : Modes.Length - 1;
 
         int bestIdx = -1;
         double bestScore = 0.0;
@@ -596,7 +606,7 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
         {
             ref readonly ModeSpec spec = ref Modes[m];
             double nomPeriod = spec.LineSamples;
-            int minHits = _fixedModeIndex >= 0 ? (relaxedFixedFlush ? 1 : 3) : (spec.LineMs >= 750.0 ? 5 : 6);
+            int minHits = fixedModeIndex >= 0 ? (relaxedFixedFlush ? 1 : 3) : (spec.LineMs >= 750.0 ? 5 : 6);
 
             if (pulseCount < minHits)
                 continue;
@@ -670,7 +680,7 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
                     continue;
 
                 int spanLines = -kBuf[hits - 1];
-                if (_fixedModeIndex < 0 && hits < 0.74 * (spanLines + 1))
+                if (fixedModeIndex < 0 && hits < 0.74 * (spanLines + 1))
                     continue;
 
                 // Least-squares linear regression for exact clock-drift period and phase intercept.
@@ -724,7 +734,7 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
                 long spanStart = Math.Max(minSample, (long)(fittedAnchor - spanLines * fittedPeriod));
                 long spanEnd = Math.Min(_readySample, (long)fittedAnchor);
                 SpanStats stats = GetSpanStats(spanStart, spanEnd);
-                if (_fixedModeIndex < 0)
+                if (fixedModeIndex < 0)
                 {
                     if (stats.InBandRatio < 0.28f || stats.ActiveFrac < 0.78f || stats.SyncFrac > 0.14f || stats.VideoFrac < 0.60f)
                         continue;

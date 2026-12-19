@@ -1,8 +1,8 @@
-# Super Decoder v2.1.0
+# Super Decoder v2.2.0
 
 [English guide](docs/English.md) · [架构说明](docs/architecture.md) · [SDB2 管道协议](docs/protocol.md) · [开源声明](docs/open-source.md) · [验证记录](docs/validation.md) · [发布记录](https://github.com/FLemonT/super_decoder/releases)
 
-Super Decoder 是面向 Windows 的独立桌面接收解码应用，支持 SDR# 实时接收和本地录音分析。完整功能在独立的 `SuperDecoder.exe` 中运行；SDR# 只加载轻量桥接插件 **Super Decoder Connector**。v2.1.0 新增 FT8/FT4 与模拟电视接收、类别/子模式选择、图像同步前自由扫描预览、RadioFax 黑条快捷对齐与按时间裁剪、改进的 CW 追踪、六套卡片模板和在线回放。
+Super Decoder 是面向 Windows 的独立桌面接收解码应用，支持 SDR# 实时接收和本地录音分析。完整功能在独立的 `SuperDecoder.exe` 中运行；SDR# 只加载轻量桥接插件 **Super Decoder Connector**。v2.2.0 在 v2.1.0（FT8/FT4 与模拟电视接收、类别/子模式选择、图像同步前自由扫描预览、RadioFax 黑条快捷对齐与按时间裁剪、改进的 CW 追踪、六套卡片模板和在线回放）的基础上，新增 **NAVTEX（SITOR-B）** 接收、**BPSK125/BPSK250**、自动/族自动模式识别后的**“锁定：<模式>”**按钮，以及分块稳健的 RadioFax 时序/斜率估计以消除自适应抖动和固定模式平行四边形倾斜。
 
 - **独立应用**：.NET 8 WinForms 自包含发布，界面可切换简体中文和 English。重采样/滤波、时序自适应和图像重建内核位于 freestanding C 原生库 `SuperDecoder.Dsp.dll`；CW、信号分类与自动仲裁由托管实现；FT8/FT4 由基于 `ft8_lib` 的 `SuperDecoder.Ftx.dll` 实现；两个原生库都只由应用加载。
 - **轻量 Connector**：安装为 `SDRSharp.SuperDecoderConnector.dll`。它只读 SDR# 的 `FilteredAudioOutput`（窄带音频/RAW）和可用时的宽频 `RawIQ`（模拟电视），将样本与元数据通过本机命名管道以 SDB2 协议发送给应用，不需要虚拟声卡或音频路由。
@@ -27,11 +27,11 @@ SDR# + Super Decoder Connector ──SDB2／本机命名管道──▶ Super De
 
 按 **Windows 架构** 选择安装包，不要按 SDR# 是 32 位还是 64 位选包：Connector 是 AnyCPU 桥接 DLL，独立应用及原生 DLL 必须匹配 Windows 架构。
 
-| Windows 架构 | v2.1.0 安装包 |
+| Windows 架构 | v2.2.0 安装包 |
 | --- | --- |
-| x64 | [SuperDecoder-Windows-x64.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.1.0/SuperDecoder-Windows-x64.zip) |
-| x86 | [SuperDecoder-Windows-x86.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.1.0/SuperDecoder-Windows-x86.zip) |
-| ARM64 | [SuperDecoder-Windows-arm64.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.1.0/SuperDecoder-Windows-arm64.zip) |
+| x64 | [SuperDecoder-Windows-x64.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.2.0/SuperDecoder-Windows-x64.zip) |
+| x86 | [SuperDecoder-Windows-x86.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.2.0/SuperDecoder-Windows-x86.zip) |
+| ARM64 | [SuperDecoder-Windows-arm64.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.2.0/SuperDecoder-Windows-arm64.zip) |
 
 ARM64 包是可用的交叉构建产物，尚未在真实 ARM64 设备上验证。在 ARM64 Windows 上，x64 应用包要求 Windows 11；其他情况请选择与 Windows 一致的架构。
 
@@ -39,6 +39,11 @@ ARM64 包是可用的交叉构建产物，尚未在真实 ARM64 设备上验证�
 2. 双击 **Install.cmd**，在文件选择框中选择平时启动的 SDR# 主程序（要求 1921 或更新版）。安装器会校验应用包与 Windows 架构是否匹配、核对 `App.sha256` 中所有文件（包括 `SuperDecoder.Ftx.dll` 和许可证文件）及 Connector 的 SHA-256，对暂存应用运行无界面 `--self-test`，通过后再替换；升级失败时会回滚。
 3. 应用安装到 `%LOCALAPPDATA%\SuperDecoder\App\SuperDecoder.exe`。Connector 以 `SDRSharp.SuperDecoderConnector.dll` 安装到 SDR# 的插件目录；该目录由 `SDRSharp.config` 中的 `core.pluginsDirectory` 指定，默认是 SDR# 目录下的 `Plugins`。
 4. 从桌面快捷方式、资源管理器或 SDR# 插件菜单启动。安装器按用户安装，不写注册表，也不访问网络。
+
+**从旧版本升级**：
+
+- **v2.1.x → v2.2.0**：关闭 SDR# 和 Super Decoder，解压 v2.2.0 ZIP 后可运行 `Update.cmd`（等价于 `Install.cmd -AppOnly -UpdateOnly`）仅更新应用核心，保留 Connector、卡片和设置；也可以运行完整 `Install.cmd` 一并刷新 Connector。
+- **v2.0.x → v2.2.0**：关闭 SDR# 和 Super Decoder，解压 v2.2.0 ZIP 后请运行完整 **`Install.cmd`**（不要仅运行 `Update.cmd`）。v2.1+ 引入了模拟电视 `.tv` 宽频管道与 `SuperDecoder.Ftx.dll`/许可证清单，需要同时更新独立应用和 `SDRSharp.SuperDecoderConnector.dll`。归档、卡片和用户设置会被保留。
 
 **旧版插件**：安装器只管理自己的 `SDRSharp.SuperDecoderConnector.dll` 和独立应用，不会修改或删除旧版 v1 插件（`SDRSharp.SuperDecoder.dll`）。旧插件在 SDR# 内直接解码，不实现 SDB2，不能作为 v2 的数据源；资源有限时，不要同时用旧插件和 Connector 采集。
 
@@ -81,8 +86,9 @@ ARM64 包是可用的交叉构建产物，尚未在真实 ARM64 设备上验证�
 接收控制采用“**类别 + 子模式/参数**”两个下拉框：
 
 - 选择某个**类别**会立即按该大类的默认自动模式开始解码（并清空当前缓冲）。例如选择 **SSTV** 立即使用 `SstvAuto` 尝试匹配所有 SSTV 子模式；选择 **RadioFax** 立即使用 `FaxAuto` 尝试 60/90/120/240 LPM 并自动匹配行速；RTTY/BPSK 也有各自的自动子模式。
-- **子模式**下拉框可进一步手动指定具体参数，例如 RadioFax 的 60/90/120/240 LPM、SSTV 的 Martin/Scottie/Robot/PD 具体模式、RTTY 的 45.45/50/75 Bd、BPSK31/63、FT8/FT4 或模拟电视的 625/525 行。自动与手动可随时切换；切换会清空当前接收缓冲。
-- **Auto (All)** 是全局启发式搜索，覆盖传统 SSTV/RadioFax/CW/RTTY/BPSK/AX.25/DTMF 解码器（不包含独立选中的 FT8/FT4/模拟电视，也不启用图像自由扫描预览）。
+- **子模式**下拉框可进一步手动指定具体参数，例如 RadioFax 的 60/90/120/240 LPM、SSTV 的 Martin/Scottie/Robot/PD 具体模式、RTTY 的 45.45/50/75 Bd、BPSK31/63/125/250、NAVTEX/SITOR-B、FT8/FT4 或模拟电视的 625/525 行。自动与手动可随时切换；切换会清空当前接收缓冲。
+- **Auto (All)** 是全局启发式搜索，覆盖传统 SSTV/RadioFax/CW/RTTY/BPSK/AX.25/DTMF/NAVTEX 解码器（不包含独立选中的 FT8/FT4/模拟电视，也不启用图像自由扫描预览）。
+- **自动识别后的锁定按钮**：在全局 Auto 或族自动模式下，一旦识别出具体模式，接收控制卡片会显示 `锁定：<模式>` 按钮。点击后左侧类别与子模式选择器及接收器会直接跳转到该具体模式，停止后续自动切换；未识别或已手动选择模式时按钮隐藏。
 
 | 类别 | 已实现范围 | 卡片保存 |
 | --- | --- | --- |
@@ -90,10 +96,11 @@ ARM64 包是可用的交叉构建产物，尚未在真实 ARM64 设备上验证�
 | RadioFax / WEFAX | `FaxAuto` 自动匹配；手动：60/90/120/240 LPM，IOC 576，黑 1500 Hz / 白 2300 Hz；支持黑条快捷对齐与按时间裁剪 | 支持图像卡片 |
 | CW | 国际摩尔斯电码；自动音调/速度跟踪，长静默后自动解锁并重新捕获新的音调/速度，低增益可用；可手动指定音高/WPM | 支持文本卡片 |
 | RTTY | `RttyAuto` 自动波特率；手动 45.45/50/75 Bd，2125/2295 Hz，自动尝试反相 | 支持文本卡片 |
-| BPSK | `BpskAuto` 自动速率；手动 BPSK31/63（中心约 1000 Hz） | 支持文本卡片 |
+| BPSK | `BpskAuto` 自动速率；手动 BPSK31/63/125/250（31.25–250 Bd，中心约 1000 Hz） | 支持文本卡片 |
+| NAVTEX (SITOR-B) | `Navtex`：100 Bd、170 Hz FSK（mark 1615 Hz / space 1785 Hz）、CCIR 476 恒比码、相位同步捕获、DX/RX 时间分集合并、`ZCZC`…`NNNN` 公报格式化，支持约 ±220 Hz 自动音频调谐搜索 | 支持文本卡片 |
 | AX.25 Packet | Bell 202 AFSK 1200 Bd，校验 FCS 后显示呼号、路径和信息 | 支持文本卡片 |
 | DTMF | 16 键双音多频 | 支持文本卡片 |
-| FT8 / FT4 | 仅接收（RX）文本，12 kHz USB 音频，无需 UTC 整点对齐的滚动窗口和重复去重；CRC/LDPC 校验通过才输出；质量档影响过采样与搜索开销 | 不支持卡片 |
+| FT8 / FT4 | 仅接收（RX）文本，12 kHz USB 音频，无需 UTC 整点对齐的滚动窗口和重复去重；CRC/LDPC 校验通过才输出；质量档影响过采样与搜索开销。已知限制：时隙中部存在明显录音缺口/中断的 FT8 帧可能无法解码 | 不支持卡片 |
 | 模拟电视 (ATV) | `AnalogTv` 自动 625/525 行；手动 `Tv625`（PAL/SECAM 625/50）、`Tv525`（NTSC 525/59.94）；单色，支持 1–12 MS/s 原始 I/Q（AM 包络或 FM 鉴频）和复合视频，含同步/行场自由扫描、自动电平；不支持彩色或伴音 | 不支持卡片 |
 
 ### 立即解码（无同步自由扫描）
@@ -104,6 +111,7 @@ ARM64 包是可用的交叉构建产物，尚未在真实 ARM64 设备上验证�
 - `SstvAuto` 在识别 VIS/同步前以 Martin M1 自由扫描显示暂定图像；固定 SSTV 模式则按所选模式自由扫描。主解码器一旦确认有效图像并达到置信度门限，就无缝切换到正式结果。
 - 固定 RadioFax 模式直接按所选行速自由扫描；模拟电视即使没有任何同步信号也会持续输出自由扫描光栅（标为暂定）。
 - 可在“高级设置”的 `ImmediateImage` 关闭图像暂定预览；关闭后图像模式在锁定前不显示，全局 Auto 始终保持搜索状态。FT8/FT4/文本模式不适用自由扫描预览，按各自帧/文本条件解码。
+- **RadioFax 时序改进**：所有对齐模式均使用分块稳健斜率估计、相邻行多四分量子像素相关和慢速边条绝对相位修正，不再逐行追随单次含噪相关测量。Adaptive/Stable 可无抖动跟踪时钟偏差；`Manual` 在 `ClockPpm=0` 时于初始捕获阶段自动估计时钟斜率、之后固定采样相位（保留 `PhaseMs` 偏移）；填写非零 `ClockPpm` 时则严格按设定周期固定校正。长页测试中可同时消除自适应抖动与固定模式平行四边形倾斜。
 
 ### RadioFax 快捷工具
 
@@ -116,8 +124,8 @@ ARM64 包是可用的交叉构建产物，尚未在真实 ARM64 设备上验证�
 
 | 字段 | 允许值 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `Alignment`（`AlignmentMode`） | `Adaptive` / `Stable` / `Manual` | `Adaptive` | 时序对齐模式 |
-| `ClockPpm` | -6000 至 6000 | 0 | 时钟误差补偿（ppm） |
+| `Alignment`（`AlignmentMode`） | `Adaptive` / `Stable` / `Manual` | `Adaptive` | 时序对齐模式；Manual 初始捕获后保持固定相位 |
+| `ClockPpm` | -6000 至 6000 | 0 | 时钟误差补偿（ppm）；Manual 下 0 表示自动估计斜率，非零表示固定周期校正 |
 | `PhaseMs` | -100 至 100 | 0 | 相位偏移（ms，手动模式） |
 | `LoopGain` | 0.1 至 2 | 1 | 时序环路增益 |
 | `HoldoverLines` | 1 至 40 | 8 | 短时失锁时保持的行数 |
@@ -150,7 +158,7 @@ ARM64 包是可用的交叉构建产物，尚未在真实 ARM64 设备上验证�
 
 应用负责接收会话的缓存、归档和卡片导出。完成的接收结果保留在应用归档中，可按需生成卡片；归档、卡片和用户设置在程序目录之外，升级或卸载应用不会删除。
 
-**只有可保存的图像和文本接收结果支持卡片**：SSTV、RadioFax、CW、RTTY、BPSK31/63、AX.25、DTMF 可保存；FT8、FT4、模拟电视（`AnalogTv`/`Tv625`/`Tv525`）、`LiveDigitalTv`、自动搜索/族自动模式以及无有效载荷结果在界面和保存层都会被拒绝，不产生残留文件。
+**只有可保存的图像和文本接收结果支持卡片**：SSTV、RadioFax、CW、RTTY、BPSK31/63/125/250、NAVTEX（SITOR-B）、AX.25、DTMF 可保存；FT8、FT4、模拟电视（`AnalogTv`/`Tv625`/`Tv525`）、`LiveDigitalTv`、自动搜索/族自动模式以及无有效载荷结果在界面和保存层都会被拒绝，不产生残留文件。
 
 | 保存方式 | 内容 |
 | --- | --- |
@@ -188,12 +196,14 @@ ARM64 包是可用的交叉构建产物，尚未在真实 ARM64 设备上验证�
 
 完整的进程边界、并发约束和信号条件见 [docs/architecture.md](docs/architecture.md)，线协议见 [docs/protocol.md](docs/protocol.md)。
 
-## 第三方组件与许可
+## 开源许可与第三方组件
 
-完整的开源声明、许可证原文、本地补丁和分发合规要求见 [docs/open-source.md](docs/open-source.md) 与 [third_party/NOTICE.txt](third_party/NOTICE.txt)。
-
+- **开源致谢与灵感来源**：CW 解码实现（`src/Digital/CwDecoder.cs`）受 **Maverick** 项目的启发（仓库内未记录确切项目 URL 与许可证）。完整开源声明与致谢见 [docs/open-source.md](docs/open-source.md)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [third_party/NOTICE.txt](third_party/NOTICE.txt)。
+- **项目原创许可**：Super Decoder 原创源码与文档采用 **MIT 许可证**（`Copyright (c) 2026 FLemonT`），全文见 [LICENSE](LICENSE)（安装包 `App/LICENSE`）。第三方组件与随附运行时仍适用各自原有许可证，不被重新授权。
+- **第三方组件与说明**：完整的开源声明、来源说明、本地补丁和分发合规要求见 [docs/open-source.md](docs/open-source.md)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [third_party/NOTICE.txt](third_party/NOTICE.txt)。
 - **ft8_lib**（MIT，Copyright (c) 2018 Kārlis Goba，commit `9fec6ca39886edbf96f4f5e71edc76da5074e871`）及其内嵌的 **KISS FFT**（BSD-3-Clause，Copyright (c) 2003-2010, Mark Borgerding），编译进 `SuperDecoder.Ftx.dll` 用于 FT8/FT4 解码。`ft8_lib` 的本地可移植性与安全检查补丁记录在 [third_party/ft8_lib/PATCHES.md](third_party/ft8_lib/PATCHES.md)；KISS FFT 源码未修改。
-- 每个发布包的 `App/` 目录均随附 `NOTICE.txt`、`licenses/ft8_lib-LICENSE.txt`、`licenses/ft8_lib-PATCHES.md` 和 `licenses/kissfft-BSD-3-Clause.txt`，请勿在二次分发时删除。`build.ps1` 和 `installer/Install.ps1` 会校验这些文件与源码树/清单一致。
+- **运行时与构建工具链**：安装包随附自包含 `.NET 8 / Windows Desktop Runtime`（MIT）；`SuperDecoder.Ftx.dll` 由 Zig 0.14.1（MIT）编译，涉及的 MinGW-w64 ZPL-2.1 条款与免责声明完整收录于 `App/NOTICE.txt`。
+- 每个发布包的 `App/` 目录均随附 6 个许可/声明文件：`LICENSE`、`THIRD_PARTY_NOTICES.md`、`NOTICE.txt`、`licenses/ft8_lib-LICENSE.txt`、`licenses/ft8_lib-PATCHES.md`、`licenses/kissfft-BSD-3-Clause.txt`（对应源码树 [LICENSE](LICENSE)、[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[third_party/NOTICE.txt](third_party/NOTICE.txt)、[third_party/ft8_lib/LICENSE](third_party/ft8_lib/LICENSE)、[third_party/ft8_lib/PATCHES.md](third_party/ft8_lib/PATCHES.md) 与 [third_party/ft8_lib/fft/BSD-3-Clause.txt](third_party/ft8_lib/fft/BSD-3-Clause.txt)），请勿在二次分发时删除。`build.ps1` 和 `installer/Install.ps1` 会校验这 6 个文件与源码树/清单一致。
 
 ## 构建
 
