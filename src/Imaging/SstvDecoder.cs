@@ -8,10 +8,10 @@ namespace SuperDecoder;
 /// with parity-checked VIS, headerless sync-consensus lock with buffer replay, sub-sample
 /// anti-tear flywheel PLL, quadrature FM demodulation, and selectable quality post-processing.
 /// </summary>
-internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning? tuning = null, Telemetry? telemetry = null) : IDecoder
+internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning? tuning = null, Telemetry? metrics = null, bool freeRun = false) : IDecoder
 {
     private readonly Tuning _tuning = tuning ?? new Tuning();
-    private readonly Telemetry? _telemetry = telemetry;
+    private readonly Telemetry? _telemetry = metrics;
     private readonly AlignmentMode _alignment = (tuning ?? new Tuning()).Alignment;
     private readonly double _clockPpm = Math.Clamp(double.IsFinite((tuning ?? new Tuning()).ClockPpm) ? (tuning ?? new Tuning()).ClockPpm : 0.0, -6000.0, 6000.0);
     private readonly double _loopGain = Math.Clamp(double.IsFinite((tuning ?? new Tuning()).LoopGain) ? (tuning ?? new Tuning()).LoopGain : 1.0, 0.1, 2.0);
@@ -23,8 +23,8 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
     private double ManualLinePeriod(in ModeSpec spec) =>
         spec.LineSamples * (1.0 + Math.Clamp(_clockPpm, -6000.0, 6000.0) * 1e-6);
 
-    private double ManualPhaseSamples(double scale) =>
-        _alignment == AlignmentMode.Manual ? Math.Clamp(_phaseMs, -100.0, 100.0) * SamplesPerMs * scale : 0.0;
+    private double ManualPhaseSamples(double samplesPerMsScale) =>
+        _alignment == AlignmentMode.Manual ? Math.Clamp(_phaseMs, -100.0, 100.0) * samplesPerMsScale : 0.0;
 
     private const double SampleRate = 12000.0;
     private const double SamplesPerMs = SampleRate / 1000.0; // 12.0 samples/ms
@@ -39,6 +39,7 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
     private const int StatsRingSize = 512;
     private const int StatsRingMask = StatsRingSize - 1;
     private const int MaxWidth = 800;
+    private const double FreeRunConfidence = 0.20;
 
     private enum ModeFamily : byte { Martin, Scottie, Robot36, Robot72, Pd }
     private enum DecoderState : byte { Searching, Decoding }
@@ -134,8 +135,9 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
     private readonly Mode _requestedMode = mode;
     private readonly Quality _quality = quality;
     private readonly ISink _sink = sink;
-    private readonly int _fixedModeIndex = FindModeIndex(mode);
-    private readonly bool _unsupportedMode = mode != Mode.Auto && FindModeIndex(mode) < 0;
+    private readonly bool _freeRun = freeRun;
+    private readonly int _fixedModeIndex = freeRun && IsAutoMode(mode) ? FindModeIndex(Mode.Martin1) : FindModeIndex(mode);
+    private readonly bool _unsupportedMode = !IsAutoMode(mode) && FindModeIndex(mode) < 0;
 
     // 6th-order Butterworth complex baseband lowpass (fc = 1050 Hz -> 650..2750 Hz RF passband, >51 dB image rejection).
     private ComplexBiquad _lp0 = new(1050.0, SampleRate, 2.0 * Math.Sin(Math.PI * 1.0 / 12.0));
@@ -153,8 +155,8 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
     private readonly float[] _envBuf = new float[RingSize];
     private readonly byte[] _validRing = new byte[RingSize];
     private readonly byte[] _dropMask = new byte[MaxWidth];
-    private readonly float[][] _prevCleanChannel = [new float[MaxWidth], new float[MaxWidth], new float[MaxWidth], new float[MaxWidth]];
-    private readonly bool[] _hasPrevCleanChannel = new bool[4];
+    private readonly float[][] _prevCleanChannel = [new float[MaxWidth], new float[MaxWidth], new float[MaxWidth], new float[MaxWidth], new float[MaxWidth], new float[MaxWidth]];
+    private readonly bool[] _hasPrevCleanChannel = new bool[6];
     private readonly StatsBlock[] _statsRing = new StatsBlock[StatsRingSize];
     private readonly List<SyncPulse> _pulses = new(64);
 
@@ -248,7 +250,7 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
         ProcessReadySamples();
 
         // For explicitly selected fixed modes, allow locking on short 1-2 line test clips at EOF.
-        if (_state == DecoderState.Searching && _fixedModeIndex >= 0)
+        if (!_freeRun && _state == DecoderState.Searching && _fixedModeIndex >= 0)
         {
             if (TryHeaderlessLock(relaxedFixedFlush: true))
                 ProcessActiveFrame();
@@ -385,6 +387,12 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
 
     private void ProcessReadySamples()
     {
+        if (_freeRun)
+        {
+            ProcessFreeRun();
+            return;
+        }
+
         while (_processedSample <= _readySample)
         {
             long s = _processedSample++;
@@ -682,7 +690,7 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
                 if (_alignment == AlignmentMode.Manual)
                 {
                     fittedPeriod = ManualLinePeriod(spec);
-                    if (Math.Abs(fittedPeriod - nomPeriod) > nomPeriod * 0.006)
+                    if (Math.Abs(fittedPeriod - nomPeriod) > nomPeriod * 0.006 + 1e-6)
                         continue;
                 }
                 else if (Math.Abs(fittedPeriod - nomPeriod) > nomPeriod * 0.006)
@@ -793,19 +801,16 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
             _holdoverLines);
 
         // Reset Robot 36 chroma state; if headerless, pre-inspect buffered 4.5 ms even/odd separators for true Cr/Cb polarity.
-        _r36ParityFlip = 0;
-        _r36ParityScore = 0.0;
-        _r36HasCr = _r36HasCb = _r36HasPending = false;
-        Array.Fill(_r36LastCr, 128f);
-        Array.Fill(_r36LastCb, 128f);
+        ResetRobot36State();
+        Array.Clear(_hasPrevCleanChannel);
 
         if (spec.Family == ModeFamily.Robot36 && !fromVis)
         {
             double score = 0.0;
-            double ratio = linePeriod / spec.LineSamples;
+            double ratio = _linePeriod / spec.LineSamples;
             for (int k = 0; k < 6; k++)
             {
-                double ls = _lineStart + k * linePeriod;
+                double ls = _lineStart + k * _linePeriod;
                 long sep0 = (long)(ls + 101.0 * SamplesPerMs * ratio);
                 long sep1 = (long)(ls + 103.6 * SamplesPerMs * ratio);
                 if (sep1 > _readySample) break;
@@ -817,6 +822,75 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
         }
 
         ReportDetectIfNeeded();
+    }
+
+    private void StartFreeRunFrame(ModeSpec spec, double lineStart, double linePeriod)
+    {
+        FlushPendingRobot36();
+
+        _state = DecoderState.Decoding;
+        _spec = spec;
+        _scanIndex = 0;
+        _lineStart = Math.Max(EarliestSample, lineStart);
+        _linePeriod = linePeriod;
+        _confidence = FreeRunConfidence;
+        _missedSyncs = 0;
+        _fromVisFirstLine = false;
+        ResetRobot36State();
+        Array.Clear(_hasPrevCleanChannel);
+    }
+
+    private void ResetRobot36State()
+    {
+        _r36ParityFlip = 0;
+        _r36ParityScore = 0.0;
+        _r36HasCr = _r36HasCb = _r36HasPending = false;
+        Array.Fill(_r36LastCr, 128f);
+        Array.Fill(_r36LastCb, 128f);
+    }
+
+    private void ProcessFreeRun()
+    {
+        if (_readySample < 0)
+            return;
+
+        if (_state != DecoderState.Decoding)
+        {
+            ModeSpec spec = Modes[_fixedModeIndex];
+            double period = _alignment == AlignmentMode.Manual ? ManualLinePeriod(spec) : spec.LineSamples;
+            StartFreeRunFrame(spec, lineStart: 0.0, linePeriod: period);
+        }
+
+        int totalScans = _spec.ScanUnits;
+        while (_state == DecoderState.Decoding)
+        {
+            long neededSample = (long)Math.Ceiling(_lineStart + _linePeriod) + 4;
+            if (_readySample < neededSample)
+                break;
+
+            if (_lineStart < EarliestSample)
+                _lineStart = EarliestSample;
+
+            if (_missedSyncs < int.MaxValue)
+                _missedSyncs++;
+
+            double driftPpm = _alignment == AlignmentMode.Manual ? _clockPpm : 0.0;
+            _telemetry?.Alignment(_spec.Mode, driftPpm, 0.0, _missedSyncs, locked: false);
+
+            ReportDetectIfNeeded();
+            DecodeScanUnit(clampToReady: false);
+
+            _lineStart += _linePeriod;
+            _scanIndex++;
+
+            if (_scanIndex >= totalScans)
+            {
+                FlushPendingRobot36();
+                _scanIndex = 0;
+                ResetRobot36State();
+                Array.Clear(_hasPrevCleanChannel);
+            }
+        }
     }
 
     private void ProcessActiveFrame()
@@ -831,6 +905,11 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
             double clockRatio = _linePeriod / _spec.LineSamples;
             double expectedSyncEnd = _lineStart + _spec.SyncEndOffsetSamples * clockRatio;
             double searchWin = _fromVisFirstLine ? 54.0 : Math.Clamp(_spec.LineSamples * 0.035, 72.0, 210.0);
+            if (!_fromVisFirstLine && _missedSyncs > _holdoverLines)
+            {
+                // Past configured holdover, broaden acquisition around the coasted flywheel without moving phase.
+                searchWin = Math.Min(searchWin * 1.5, 420.0);
+            }
 
             bool foundSync = false;
             double measuredEdge = 0.0;
@@ -883,15 +962,13 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
                     out double driftPpm,
                     out int missed,
                     out int locked,
-                    out bool stepDetected);
+                    out bool _);
                 if (_alignment == AlignmentMode.Manual)
                     linePeriod = ManualLinePeriod(_spec);
                 _lineStart = lineStart;
                 _linePeriod = linePeriod;
                 _missedSyncs = missed;
                 _confidence = Math.Min(0.99, _confidence * 0.92 + (0.86 + 0.13 * syncQuality) * 0.08);
-                if (stepDetected)
-                    _missedSyncs = Math.Max(_missedSyncs, 1);
                 _telemetry?.Alignment(_spec.Mode, driftPpm, syncError / SamplesPerMs, missed, locked != 0);
             }
             else
@@ -919,7 +996,7 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
                     out double driftPpm,
                     out int missed,
                     out int locked,
-                    out bool stepDetected);
+                    out bool _);
                 if (_alignment == AlignmentMode.Manual)
                     linePeriod = ManualLinePeriod(_spec);
                 _lineStart = lineStart;
@@ -927,7 +1004,7 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
                 _missedSyncs = missed;
 
                 SpanStats lineStats = GetSpanStats((long)_lineStart, (long)(_lineStart + _linePeriod));
-                if (_missedSyncs > _holdoverLines)
+                if (_missedSyncs >= 4 || _missedSyncs > _holdoverLines)
                     _confidence = Math.Max(0.40, _confidence - 0.03);
                 _telemetry?.Alignment(_spec.Mode, driftPpm, syncError / SamplesPerMs, missed, locked != 0);
 
@@ -1020,13 +1097,11 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
             case ModeFamily.Robot36:
             {
                 ExtractChannel(baseLine + 12.0 * scale, 88.0 * scale, w, _ch0, 16f, clampToReady, 0);
-                ExtractChannel(baseLine + 106.0 * scale, 44.0 * scale, w, _ch1, 128f, clampToReady, 1);
-                PostProcessLumaOrRgb(_ch0.AsSpan(0, w));
-                PostProcessChroma(_ch1.AsSpan(0, w));
 
-                // Track 4.5 ms separator (1500 Hz = R-Y/Cr, 2300 Hz = B-Y/Cb) with hysteresis against single-line noise.
-                long sep0 = (long)(baseLine + 101.0 * scale);
-                long sep1 = Math.Min(_readySample, (long)(baseLine + 103.6 * scale));
+                // Track 4.5 ms separator (1500 Hz = R-Y/Cr, 2300 Hz = B-Y/Cb) on the detected lineStart so
+                // manual display phase shifts never disturb detection polarity.
+                long sep0 = (long)(_lineStart + 101.0 * scale);
+                long sep1 = Math.Min(_readySample, (long)(_lineStart + 103.6 * scale));
                 if (sep1 > sep0 + 6)
                 {
                     float sepHz = MeanSync(sep0, sep1, out _, out _);
@@ -1040,6 +1115,9 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
                 }
 
                 bool isCr = ((_scanIndex ^ _r36ParityFlip) & 1) == 0;
+                ExtractChannel(baseLine + 106.0 * scale, 44.0 * scale, w, _ch1, 128f, clampToReady, isCr ? 4 : 5);
+                PostProcessLumaOrRgb(_ch0.AsSpan(0, w));
+                PostProcessChroma(_ch1.AsSpan(0, w));
                 EmitRobot36Line(_scanIndex, _ch0.AsSpan(0, w), _ch1.AsSpan(0, w), isCr);
                 break;
             }
@@ -1535,6 +1613,8 @@ internal sealed class SstvDecoder(Mode mode, Quality quality, ISink sink, Tuning
         float c = -0.5f * p0 + 0.5f * p2;
         return ((a * t + b) * t + c) * t + p1;
     }
+
+    private static bool IsAutoMode(Mode target) => target is Mode.Auto or Mode.SstvAuto;
 
     private static int FindModeIndex(Mode target)
     {

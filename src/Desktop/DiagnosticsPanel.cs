@@ -15,6 +15,7 @@ internal sealed class DiagnosticsPanel : Control
     private UiLanguage _lang = UiLanguage.En;
     private Diagnostics _diagnostics = Diagnostics.Empty;
     private Mode _mode = Mode.Auto;
+    private PointF[] _spectrumPoints = Array.Empty<PointF>();
 
     public DiagnosticsPanel()
     {
@@ -134,13 +135,16 @@ internal sealed class DiagnosticsPanel : Control
         float[] spectrum = _diagnostics.Spectrum;
         if (spectrum is null || spectrum.Length < 2)
         {
+            string emptyMsg = ModeRules.IsTv(_mode)
+                ? UiStrings.Pick(_lang, "Wideband TV baseband / IQ input", "宽带电视基带 / IQ 输入")
+                : UiStrings.Pick(_lang, "Waiting for RF spectrum...", "等待信号频谱...");
             TextRenderer.DrawText(
                 g,
-                UiStrings.Pick(_lang, "Waiting for RF spectrum...", "等待信号频谱..."),
+                emptyMsg,
                 font,
                 rect,
                 _theme.TextMuted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
             return;
         }
 
@@ -170,7 +174,12 @@ internal sealed class DiagnosticsPanel : Control
             }
         }
 
-        var points = new PointF[spectrum.Length];
+        if (_spectrumPoints.Length != spectrum.Length)
+        {
+            _spectrumPoints = new PointF[spectrum.Length];
+        }
+
+        PointF[] points = _spectrumPoints;
         float peakDb = minDb;
         int peakIndex = 0;
         for (int i = 0; i < spectrum.Length; i++)
@@ -260,47 +269,153 @@ internal sealed class DiagnosticsPanel : Control
         int w = rect.Width;
 
         Diagnostics d = _diagnostics;
+        Mode activeMode = _mode != Mode.Auto ? _mode : d.TrackedMode;
 
-        // 1. Timing recovery header + status pill.
+        // 1. Mode-aware primary status / timing recovery section.
         bool hasTiming = d.TrackedMode != Mode.Auto || d.DriftPpm != 0.0 || d.Locked;
-        string alignTitle = UiStrings.Pick(_lang, "TIMING RECOVERY", "时序恢复");
-        string stateText = hasTiming
-            ? (d.Locked ? UiStrings.Pick(_lang, "LOCKED", "已锁定") : UiStrings.Pick(_lang, "SEARCHING", "搜索中"))
-            : UiStrings.Pick(_lang, "IDLE", "待机");
-        Color stateFg = hasTiming ? (d.Locked ? _theme.LiveGreen : _theme.WarningAmber) : _theme.TextMuted;
-        Color stateBg = hasTiming ? (d.Locked ? _theme.LiveGreenSoft : _theme.WarningSoft) : _theme.InputBack;
+        bool drewCwInPrimary = false;
 
-        DrawSectionHeaderWithBadge(g, x, y, w, lineH, s, alignTitle, stateText, stateFg, stateBg, smallBold);
-        y += lineH + StudioUi.S(2, s);
-
-        if (hasTiming)
+        if (ModeRules.IsTv(activeMode))
         {
-            string alignLine = string.Create(
-                CultureInfo.InvariantCulture,
-                $"{UiStrings.ModeShortName(d.TrackedMode, _lang)}  ·  {d.DriftPpm:+0;-0;0} ppm  ·  {d.ErrorMs:+0.0;-0.0;0.0} ms  ·  {UiStrings.Pick(_lang, "Miss", "丢行")} {d.Missed}");
-            TextRenderer.DrawText(
-                g,
-                alignLine,
-                mono,
-                new Rectangle(x, y, w, lineH),
-                _theme.TextPrimary,
-                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+            string tvTitle = UiStrings.Pick(_lang, "ANALOG TV", "模拟电视");
+            bool tvActive = hasTiming && ModeRules.IsTv(d.TrackedMode);
+            string stateText = d.Locked
+                ? UiStrings.Pick(_lang, "LOCKED", "已锁定")
+                : (tvActive ? UiStrings.Pick(_lang, "TRACKING", "跟踪中") : UiStrings.Pick(_lang, "WIDEBAND", "宽带"));
+            Color stateFg = d.Locked ? _theme.LiveGreen : (tvActive ? _theme.WarningAmber : _theme.Accent);
+            Color stateBg = d.Locked ? _theme.LiveGreenSoft : (tvActive ? _theme.WarningSoft : _theme.AccentSoft);
+
+            DrawSectionHeaderWithBadge(g, x, y, w, lineH, s, tvTitle, stateText, stateFg, stateBg, smallBold);
+            y += lineH + StudioUi.S(2, s);
+
+            if (tvActive)
+            {
+                string syncText = d.Locked
+                    ? UiStrings.Pick(_lang, "H/V sync locked", "行场同步已锁定")
+                    : UiStrings.Pick(_lang, "Tracking H/V sync", "跟踪行场同步");
+                string tvLine = d.DriftPpm != 0.0
+                    ? string.Create(CultureInfo.InvariantCulture, $"{UiStrings.ModeShortName(d.TrackedMode, _lang)}  ·  {d.DriftPpm:+0;-0;0} ppm  ·  {syncText}")
+                    : $"{UiStrings.ModeShortName(d.TrackedMode, _lang)}  ·  {syncText}";
+                TextRenderer.DrawText(
+                    g,
+                    tvLine,
+                    mono,
+                    new Rectangle(x, y, w, lineH),
+                    _theme.TextPrimary,
+                    TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+                y += lineH + StudioUi.S(3, s);
+            }
+
+            if (y + lineH <= rect.Bottom)
+            {
+                string tvHint = UiStrings.Pick(
+                    _lang,
+                    "Wideband center IQ (1–12 MS/s) or composite baseband",
+                    "需宽带中心 IQ（1–12 MS/s）或复合视频基带");
+                y += DrawWrappedHint(g, tvHint, small, x, y, w, lineH, rect.Bottom) + StudioUi.S(6, s);
+            }
+        }
+        else if (activeMode is Mode.Ft8 or Mode.Ft4)
+        {
+            bool isFt8 = activeMode == Mode.Ft8;
+            string ftTitle = isFt8
+                ? UiStrings.Pick(_lang, "FT8 DECODER", "FT8 解码")
+                : UiStrings.Pick(_lang, "FT4 DECODER", "FT4 解码");
+            string ftBadge = isFt8 ? "USB · 15s" : "USB · 7.5s";
+
+            DrawSectionHeaderWithBadge(g, x, y, w, lineH, s, ftTitle, ftBadge, _theme.Accent, _theme.AccentSoft, smallBold);
+            y += lineH + StudioUi.S(2, s);
+
+            string ftHint = isFt8
+                ? UiStrings.Pick(_lang, "15 s UTC slots · tune USB (200–3000 Hz audio)", "15 秒 UTC 时隙 · 请用 USB 模式（200–3000 Hz 音频）")
+                : UiStrings.Pick(_lang, "7.5 s UTC slots · tune USB (200–3000 Hz audio)", "7.5 秒 UTC 时隙 · 请用 USB 模式（200–3000 Hz 音频）");
+            y += DrawWrappedHint(g, ftHint, small, x, y, w, lineH, rect.Bottom) + StudioUi.S(6, s);
+        }
+        else if (activeMode == Mode.CW)
+        {
+            drewCwInPrimary = true;
+            bool hasCw = d.PitchHz > 0.0 || d.Wpm > 0.0;
+            string cwHeader = UiStrings.Pick(_lang, "CW DECODER", "CW 解码");
+            string stateText = hasCw
+                ? (d.Locked ? UiStrings.Pick(_lang, "LOCKED", "已锁定") : UiStrings.Pick(_lang, "TRACKING", "跟踪中"))
+                : UiStrings.Pick(_lang, "LISTENING", "监听中");
+            Color stateFg = hasCw ? (d.Locked ? _theme.LiveGreen : _theme.Accent) : _theme.TextMuted;
+            Color stateBg = hasCw ? (d.Locked ? _theme.LiveGreenSoft : _theme.AccentSoft) : _theme.InputBack;
+
+            DrawSectionHeaderWithBadge(g, x, y, w, lineH, s, cwHeader, stateText, stateFg, stateBg, smallBold);
+            y += lineH + StudioUi.S(2, s);
+
+            if (hasCw)
+            {
+                string cwLine = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"CW  ·  {d.Wpm:0.0} WPM  ·  {d.PitchHz:0} Hz  ·  SNR {d.SnrDb:0.0} dB");
+                TextRenderer.DrawText(
+                    g,
+                    cwLine,
+                    mono,
+                    new Rectangle(x, y, w, lineH),
+                    _theme.TextPrimary,
+                    TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+                y += lineH + StudioUi.S(6, s);
+            }
+            else
+            {
+                string cwHint = UiStrings.Pick(
+                    _lang,
+                    "Listening for CW tone (250–1400 Hz, 5–50 WPM)",
+                    "正在监听 CW 音调（250–1400 Hz，5–50 WPM）");
+                y += DrawWrappedHint(g, cwHint, small, x, y, w, lineH, rect.Bottom) + StudioUi.S(6, s);
+            }
+        }
+        else if (TryGetNonImageModeInfo(activeMode, out string modeTitle, out string modeBadge, out Color badgeFg, out Color badgeBg, out string modeHint))
+        {
+            DrawSectionHeaderWithBadge(g, x, y, w, lineH, s, modeTitle, modeBadge, badgeFg, badgeBg, smallBold);
+            y += lineH + StudioUi.S(2, s);
+            y += DrawWrappedHint(g, modeHint, small, x, y, w, lineH, rect.Bottom) + StudioUi.S(6, s);
         }
         else
         {
-            TextRenderer.DrawText(
-                g,
-                UiStrings.Pick(_lang, "Awaiting sync carrier...", "等待同步信号..."),
-                small,
-                new Rectangle(x, y, w, lineH),
-                _theme.TextMuted,
-                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+            string alignTitle = UiStrings.Pick(_lang, "TIMING RECOVERY", "时序恢复");
+            string stateText = hasTiming
+                ? (d.Locked ? UiStrings.Pick(_lang, "LOCKED", "已锁定") : UiStrings.Pick(_lang, "SEARCHING", "搜索中"))
+                : (_mode == Mode.Auto ? UiStrings.Pick(_lang, "SCANNING", "监听中") : UiStrings.Pick(_lang, "IDLE", "待机"));
+            Color stateFg = hasTiming ? (d.Locked ? _theme.LiveGreen : _theme.WarningAmber) : _theme.TextMuted;
+            Color stateBg = hasTiming ? (d.Locked ? _theme.LiveGreenSoft : _theme.WarningSoft) : _theme.InputBack;
+
+            DrawSectionHeaderWithBadge(g, x, y, w, lineH, s, alignTitle, stateText, stateFg, stateBg, smallBold);
+            y += lineH + StudioUi.S(2, s);
+
+            if (hasTiming)
+            {
+                string alignLine = d.TrackedMode == Mode.CW
+                    ? string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"CW  ·  {d.Wpm:0.0} WPM  ·  {d.PitchHz:0} Hz  ·  SNR {d.SnrDb:0.0} dB")
+                    : string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{UiStrings.ModeShortName(d.TrackedMode, _lang)}  ·  {d.DriftPpm:+0;-0;0} ppm  ·  {d.ErrorMs:+0.0;-0.0;0.0} ms  ·  {UiStrings.Pick(_lang, "Miss", "丢行")} {d.Missed}");
+                drewCwInPrimary = d.TrackedMode == Mode.CW;
+                TextRenderer.DrawText(
+                    g,
+                    alignLine,
+                    mono,
+                    new Rectangle(x, y, w, lineH),
+                    _theme.TextPrimary,
+                    TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+                y += lineH + StudioUi.S(6, s);
+            }
+            else
+            {
+                string waitHint = _mode == Mode.Auto
+                    ? UiStrings.Pick(_lang, "Scanning audio for SSTV, Fax, CW, RTTY, PSK, AX.25...", "正在监听识别 SSTV、传真、CW、RTTY、PSK、AX.25...")
+                    : UiStrings.Pick(_lang, "Awaiting image sync / VIS header...", "等待图像同步 / VIS 起始头...");
+                y += DrawWrappedHint(g, waitHint, small, x, y, w, lineH, rect.Bottom) + StudioUi.S(6, s);
+            }
         }
 
-        y += lineH + StudioUi.S(6, s);
-
-        // 2. CW carrier telemetry (only when CW is active or the strongest classifier candidate with high confidence).
-        if (ShouldShowCwTelemetry(d) && y + lineH * 2 <= rect.Bottom)
+        // 2. CW carrier telemetry (only when not already shown in section 1).
+        if (!drewCwInPrimary && ShouldShowCwTelemetry(d) && y + lineH * 2 <= rect.Bottom)
         {
             string cwTitle = UiStrings.Pick(_lang, "CW CARRIER", "CW 载波");
             TextRenderer.DrawText(
@@ -388,6 +503,107 @@ internal sealed class DiagnosticsPanel : Control
                 y += rowH;
                 if (y + rowH > rect.Bottom) break;
             }
+        }
+    }
+
+    private int DrawWrappedHint(Graphics g, string text, Font font, int x, int y, int w, int lineH, int maxBottom)
+    {
+        int availH = Math.Max(lineH, maxBottom - y);
+        int maxH = Math.Min(lineH * 2, availH);
+        Size measured = TextRenderer.MeasureText(
+            g,
+            text,
+            font,
+            new Size(Math.Max(20, w), maxH),
+            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        int drawH = Math.Clamp(measured.Height, lineH, maxH);
+        TextRenderer.DrawText(
+            g,
+            text,
+            font,
+            new Rectangle(x, y, w, drawH),
+            _theme.TextMuted,
+            TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+        return drawH;
+    }
+
+    private bool TryGetNonImageModeInfo(
+        Mode mode,
+        out string title,
+        out string badge,
+        out Color badgeFg,
+        out Color badgeBg,
+        out string hint)
+    {
+        switch (mode)
+        {
+            case Mode.Rtty45:
+            case Mode.Rtty50:
+            case Mode.Rtty75:
+            case Mode.RttyAuto:
+                title = UiStrings.Pick(_lang, "RTTY DECODER", "RTTY 解码");
+                badge = "FSK";
+                badgeFg = _theme.Accent;
+                badgeBg = _theme.AccentSoft;
+                hint = UiStrings.Pick(
+                    _lang,
+                    "Listening for FSK mark/space (170/450/850 Hz shift)",
+                    "正在监听 FSK 移频信号（170/450/850 Hz 移频）");
+                return true;
+
+            case Mode.Bpsk31:
+            case Mode.Bpsk63:
+            case Mode.BpskAuto:
+                title = UiStrings.Pick(_lang, "PSK DECODER", "PSK 解码");
+                badge = "BPSK";
+                badgeFg = _theme.Accent;
+                badgeBg = _theme.AccentSoft;
+                hint = UiStrings.Pick(
+                    _lang,
+                    "Listening for BPSK carrier (center ~1000 Hz)",
+                    "正在监听 BPSK 载波（中心约 1000 Hz）");
+                return true;
+
+            case Mode.Ax25:
+                title = UiStrings.Pick(_lang, "PACKET · AX.25", "分组 · AX.25");
+                badge = "AFSK 1200";
+                badgeFg = _theme.Accent;
+                badgeBg = _theme.AccentSoft;
+                hint = UiStrings.Pick(
+                    _lang,
+                    "Listening for Bell 202 AFSK 1200 frames (1200/2200 Hz)",
+                    "正在监听 Bell 202 AFSK 1200 数据帧（1200/2200 Hz）");
+                return true;
+
+            case Mode.Dtmf:
+                title = UiStrings.Pick(_lang, "DTMF DECODER", "DTMF 解码");
+                badge = UiStrings.Pick(_lang, "DUAL-TONE", "双音");
+                badgeFg = _theme.Accent;
+                badgeBg = _theme.AccentSoft;
+                hint = UiStrings.Pick(
+                    _lang,
+                    "Listening for dual-tone keypad digits (0–9, A–D, *, #)",
+                    "正在监听双音多频按键音（0–9、A–D、*、#）");
+                return true;
+
+            case Mode.LiveDigitalTv:
+                title = UiStrings.Pick(_lang, "DIGITAL TV", "数字电视");
+                badge = UiStrings.Pick(_lang, "UNSUPPORTED", "不支持");
+                badgeFg = _theme.WarningAmber;
+                badgeBg = _theme.WarningSoft;
+                hint = UiStrings.Pick(
+                    _lang,
+                    "Digital TV broadcasting is not supported",
+                    "暂不支持数字电视广播解码");
+                return true;
+
+            default:
+                title = string.Empty;
+                badge = string.Empty;
+                badgeFg = _theme.TextMuted;
+                badgeBg = _theme.InputBack;
+                hint = string.Empty;
+                return false;
         }
     }
 

@@ -8,6 +8,21 @@ internal enum UiLanguage
     ZhHans
 }
 
+internal enum ModeFamily
+{
+    Auto,
+    Sstv,
+    RadioFax,
+    Cw,
+    Rtty,
+    Bpsk,
+    Ax25,
+    Dtmf,
+    Ft8,
+    Ft4,
+    AnalogTv
+}
+
 /// <summary>
 /// Bilingual (Simplified Chinese + English) localization catalog and signal telemetry formatters.
 /// </summary>
@@ -18,9 +33,89 @@ internal static class UiStrings
         .Where(static m => m != Mode.LiveDigitalTv)
         .ToArray();
 
+    public static readonly ModeFamily[] AllModeFamilies =
+    {
+        ModeFamily.Auto,
+        ModeFamily.Sstv,
+        ModeFamily.RadioFax,
+        ModeFamily.Cw,
+        ModeFamily.Rtty,
+        ModeFamily.Bpsk,
+        ModeFamily.Ax25,
+        ModeFamily.Dtmf,
+        ModeFamily.Ft8,
+        ModeFamily.Ft4,
+        ModeFamily.AnalogTv
+    };
+
+    private static readonly Mode[] AutoModes = [Mode.Auto];
+    private static readonly Mode[] SstvModes =
+    [
+        Mode.SstvAuto,
+        Mode.Martin1, Mode.Martin2,
+        Mode.Scottie1, Mode.Scottie2, Mode.ScottieDx,
+        Mode.Robot36, Mode.Robot72,
+        Mode.PD50, Mode.PD90, Mode.PD120, Mode.PD160, Mode.PD180, Mode.PD240, Mode.PD290
+    ];
+    private static readonly Mode[] RadioFaxModes = [Mode.FaxAuto, Mode.Fax60, Mode.Fax90, Mode.Fax120, Mode.Fax240];
+    private static readonly Mode[] CwModes = [Mode.CW];
+    private static readonly Mode[] RttyModes = [Mode.RttyAuto, Mode.Rtty45, Mode.Rtty50, Mode.Rtty75];
+    private static readonly Mode[] BpskModes = [Mode.BpskAuto, Mode.Bpsk31, Mode.Bpsk63];
+    private static readonly Mode[] Ax25Modes = [Mode.Ax25];
+    private static readonly Mode[] DtmfModes = [Mode.Dtmf];
+    private static readonly Mode[] Ft8Modes = [Mode.Ft8];
+    private static readonly Mode[] Ft4Modes = [Mode.Ft4];
+    private static readonly Mode[] AnalogTvModes = [Mode.AnalogTv, Mode.Tv625, Mode.Tv525];
+
     public static readonly Quality[] AllQualities = Enum.GetValues<Quality>();
 
     public static readonly InputKind[] AllInputKinds = Enum.GetValues<InputKind>();
+
+    public static readonly InputKind[] TvInputKinds =
+    {
+        InputKind.IQ8Fm,
+        InputKind.IQ16Fm,
+        InputKind.IQFloatFm,
+        InputKind.Pcm16,
+        InputKind.Float32
+    };
+
+    public static Mode[] GetFamilyModes(ModeFamily family) => family switch
+    {
+        ModeFamily.Auto => AutoModes,
+        ModeFamily.Sstv => SstvModes,
+        ModeFamily.RadioFax => RadioFaxModes,
+        ModeFamily.Cw => CwModes,
+        ModeFamily.Rtty => RttyModes,
+        ModeFamily.Bpsk => BpskModes,
+        ModeFamily.Ax25 => Ax25Modes,
+        ModeFamily.Dtmf => DtmfModes,
+        ModeFamily.Ft8 => Ft8Modes,
+        ModeFamily.Ft4 => Ft4Modes,
+        ModeFamily.AnalogTv => AnalogTvModes,
+        _ => AutoModes
+    };
+
+    public static Mode DefaultModeForFamily(ModeFamily family) => GetFamilyModes(family)[0];
+
+    public static ModeFamily GetModeFamily(Mode mode) => mode switch
+    {
+        Mode.Auto => ModeFamily.Auto,
+        Mode.SstvAuto or (>= Mode.Martin1 and <= Mode.PD290) => ModeFamily.Sstv,
+        Mode.FaxAuto or Mode.Fax60 or Mode.Fax90 or Mode.Fax120 or Mode.Fax240 => ModeFamily.RadioFax,
+        Mode.CW => ModeFamily.Cw,
+        Mode.RttyAuto or Mode.Rtty45 or Mode.Rtty50 or Mode.Rtty75 => ModeFamily.Rtty,
+        Mode.BpskAuto or Mode.Bpsk31 or Mode.Bpsk63 => ModeFamily.Bpsk,
+        Mode.Ax25 => ModeFamily.Ax25,
+        Mode.Dtmf => ModeFamily.Dtmf,
+        Mode.Ft8 => ModeFamily.Ft8,
+        Mode.Ft4 => ModeFamily.Ft4,
+        _ when ModeRules.IsTv(mode) => ModeFamily.AnalogTv,
+        _ => ModeFamily.Auto
+    };
+
+    public static bool IsTvInputKind(InputKind kind) =>
+        kind is InputKind.IQ8Fm or InputKind.IQ16Fm or InputKind.IQFloatFm or InputKind.Pcm16 or InputKind.Float32;
 
     public static UiLanguage DetectDefaultLanguage()
     {
@@ -77,9 +172,15 @@ internal static class UiStrings
     public static string BtnPause(UiLanguage lang) => Pick(lang, "⏸ Pause", "⏸ 暂停");
     public static string BtnReset(UiLanguage lang) => Pick(lang, "↺ Reset", "↺ 重置");
     public static string LabelMode(UiLanguage lang) => Pick(lang, "Mode", "模式");
+    public static string LabelCategory(UiLanguage lang) => Pick(lang, "Mode", "模式");
+    public static string LabelVariant(UiLanguage lang) => Pick(lang, "Param", "参数");
     public static string LabelQuality(UiLanguage lang) => Pick(lang, "Quality", "质量");
     public static string TooltipModeClears(UiLanguage lang) =>
         Pick(lang, "Select decode mode (changing mode clears current buffer)", "选择解码模式（切换将清空当前接收缓冲）");
+    public static string TooltipCategoryClears(UiLanguage lang) =>
+        Pick(lang, "Select signal family (starts decoding immediately; clears current buffer)", "选择信号类别（立即开始解码，并清空当前接收缓冲）");
+    public static string TooltipVariantClears(UiLanguage lang) =>
+        Pick(lang, "Select mode variant or rate (changing clears current buffer)", "选择子模式或速率参数（切换将清空当前接收缓冲）");
     public static string TooltipQualityClears(UiLanguage lang) =>
         Pick(lang, "Select DSP quality (changing quality clears current buffer)", "选择解码质量（切换将清空当前接收缓冲）");
 
@@ -109,6 +210,9 @@ internal static class UiStrings
             : Pick(lang, $"Open folder: {dir}", $"打开目录: {dir}");
     public static string SaveReady(UiLanguage lang) => Pick(lang, "Ready", "可保存");
     public static string SaveUnavailable(UiLanguage lang) => Pick(lang, "Await decode", "等待结果");
+    public static string SaveDisabledForMode(UiLanguage lang) => Pick(lang, "No card", "不保存卡片");
+    public static string TooltipSaveDisabledForMode(UiLanguage lang) =>
+        Pick(lang, "Card saving is disabled for FT8, FT4, and Analog TV.", "FT8、FT4 与模拟电视不支持保存卡片。");
     public static string SaveNoAudio(UiLanguage lang) => Pick(lang, "No audio", "无音频");
     public static string TooltipSaveNoAudio(UiLanguage lang) =>
         Pick(lang,
@@ -131,6 +235,11 @@ internal static class UiStrings
         Pick(lang, "Import Audio or Raw Baseband File", "导入音频或原始基带文件");
     public static string InvalidSampleRateError(UiLanguage lang) =>
         Pick(lang, "Enter a valid sample rate in Hz (e.g. 48000).", "请输入有效的采样率 Hz（例如 48000）。");
+    public static string InvalidTvSampleRateError(UiLanguage lang) =>
+        Pick(lang, "Analog TV requires a sample rate between 1,000,000 and 12,000,000 Hz (1–12 MS/s).", "模拟电视需要 1,000,000 至 12,000,000 Hz（1–12 MS/s）的采样率。");
+    public static string InvalidTvInputKindError(UiLanguage lang) =>
+        Pick(lang, "Analog TV supports only Raw I/Q (8/16/Float) or Composite Video (PCM16/Float32).", "模拟电视仅支持原始 I/Q（8/16/Float）或复合视频（PCM16/Float32）。");
+    public static string ImportStatusTv(UiLanguage lang) => Pick(lang, "IQ / VIDEO", "IQ / 视频");
     public static string FolderUnavailableError(UiLanguage lang) =>
         Pick(lang, "Cards folder is not available yet.", "卡片保存目录暂不可用。");
 
@@ -143,45 +252,51 @@ internal static class UiStrings
     public static string BtnWrap(UiLanguage lang) => Pick(lang, "Wrap", "换行");
     public static string BtnCopyImage(UiLanguage lang) => Pick(lang, "Copy Image", "复制图像");
     public static string BtnCopyText(UiLanguage lang) => Pick(lang, "Copy Text", "复制文本");
+    public static string BtnQuickCrop(UiLanguage lang) => Pick(lang, "Quick Crop", "快速裁剪");
+    public static string BtnQuickAlign(UiLanguage lang) => Pick(lang, "Quick Align", "快速对齐");
+    public static string TooltipQuickCrop(UiLanguage lang) =>
+        Pick(lang,
+            "Remove decoded rows above the draggable crop line",
+            "删除可拖动裁剪线上方已解码的图像");
+    public static string TooltipQuickAlign(UiLanguage lang) =>
+        Pick(lang,
+            "RadioFax only: locate the fixed black margin bar and shift current and following rows so it sits on the correct edge",
+            "仅限 RadioFax：定位固定黑条并将当前及后续扫描行对齐到正确的图像边缘");
+    public static string CropLineTitle(UiLanguage lang, int row) =>
+        Pick(lang, $"Remove above · {row}", $"删除此线以上 · {row}");
+    public static string QuickCropDone(UiLanguage lang, int rows) =>
+        Pick(lang, $"Quick crop removed {rows} row(s)", $"快速裁剪已删除 {rows} 行");
+    public static string QuickCropEmpty(UiLanguage lang) =>
+        Pick(lang, "Nothing decoded above the crop line", "裁剪线上方没有可删除的图像");
+    public static string QuickAlignDone(UiLanguage lang, int pixels) =>
+        pixels == 0
+            ? Pick(lang, "RadioFax aligned", "RadioFax 已对齐")
+            : Pick(lang, $"RadioFax aligned · shifted {pixels} px", $"RadioFax 已对齐 · 平移 {pixels} 像素");
+    public static string QuickAlignNotFound(UiLanguage lang) =>
+        Pick(lang, "RadioFax black bar not found", "未找到 RadioFax 黑条");
     public static string CharsCount(UiLanguage lang, int count) =>
         Pick(lang, $"{count:N0} chars", $"{count:N0} 字符");
 
-    public static string ModeDisplayName(Mode mode, UiLanguage lang) => mode switch
+    public static string FamilyDisplayName(ModeFamily family, UiLanguage lang) => family switch
     {
-        Mode.Auto => Pick(lang, "Auto (Detect)", "自动识别 (Auto)"),
-        Mode.Martin1 => "SSTV · Martin M1",
-        Mode.Martin2 => "SSTV · Martin M2",
-        Mode.Scottie1 => "SSTV · Scottie S1",
-        Mode.Scottie2 => "SSTV · Scottie S2",
-        Mode.ScottieDx => "SSTV · Scottie DX",
-        Mode.Robot36 => "SSTV · Robot 36",
-        Mode.Robot72 => "SSTV · Robot 72",
-        Mode.PD50 => "SSTV · PD 50",
-        Mode.PD90 => "SSTV · PD 90",
-        Mode.PD120 => "SSTV · PD 120",
-        Mode.PD160 => "SSTV · PD 160",
-        Mode.PD180 => "SSTV · PD 180",
-        Mode.PD240 => "SSTV · PD 240",
-        Mode.PD290 => "SSTV · PD 290",
-        Mode.Fax60 => Pick(lang, "WEFAX · Fax 60", "气象传真 · Fax 60"),
-        Mode.Fax90 => Pick(lang, "WEFAX · Fax 90", "气象传真 · Fax 90"),
-        Mode.Fax120 => Pick(lang, "WEFAX · Fax 120", "气象传真 · Fax 120"),
-        Mode.Fax240 => Pick(lang, "WEFAX · Fax 240", "气象传真 · Fax 240"),
-        Mode.CW => Pick(lang, "CW · Morse", "CW · 莫尔斯电码"),
-        Mode.Rtty45 => "RTTY · 45.45 Bd",
-        Mode.Rtty50 => "RTTY · 50 Bd",
-        Mode.Rtty75 => "RTTY · 75 Bd",
-        Mode.Bpsk31 => "PSK · BPSK31",
-        Mode.Bpsk63 => "PSK · BPSK63",
-        Mode.Ax25 => Pick(lang, "Packet · AX.25", "分组 · AX.25"),
-        Mode.Dtmf => Pick(lang, "DTMF · Keypad", "DTMF · 双音多频"),
-        Mode.LiveDigitalTv => Pick(lang, "Live Digital TV (Unsupported)", "数字电视 (不支持)"),
-        _ => mode.ToString()
+        ModeFamily.Auto => Pick(lang, "Auto (All)", "自动识别 (全部)"),
+        ModeFamily.Sstv => "SSTV",
+        ModeFamily.RadioFax => Pick(lang, "RadioFax", "气象传真 (Fax)"),
+        ModeFamily.Cw => Pick(lang, "CW · Morse", "CW · 莫尔斯"),
+        ModeFamily.Rtty => "RTTY",
+        ModeFamily.Bpsk => "BPSK",
+        ModeFamily.Ax25 => Pick(lang, "AX.25 Packet", "AX.25 分组"),
+        ModeFamily.Dtmf => Pick(lang, "DTMF", "DTMF 双音多频"),
+        ModeFamily.Ft8 => "FT8",
+        ModeFamily.Ft4 => "FT4",
+        ModeFamily.AnalogTv => Pick(lang, "Analog TV", "模拟电视 (ATV)"),
+        _ => family.ToString()
     };
 
-    public static string ModeShortName(Mode mode, UiLanguage lang) => mode switch
+    public static string VariantDisplayName(Mode mode, UiLanguage lang) => mode switch
     {
-        Mode.Auto => Pick(lang, "AUTO", "自动"),
+        Mode.Auto => Pick(lang, "All supported", "全部支持模式"),
+        Mode.SstvAuto => Pick(lang, "Auto (VIS / detect)", "自动识别 (VIS)"),
         Mode.Martin1 => "Martin M1",
         Mode.Martin2 => "Martin M2",
         Mode.Scottie1 => "Scottie S1",
@@ -196,24 +311,119 @@ internal static class UiStrings
         Mode.PD180 => "PD 180",
         Mode.PD240 => "PD 240",
         Mode.PD290 => "PD 290",
+        Mode.FaxAuto => Pick(lang, "Auto (60–240 LPM)", "自动转速 (60–240)"),
+        Mode.Fax60 => "60 LPM",
+        Mode.Fax90 => "90 LPM",
+        Mode.Fax120 => "120 LPM",
+        Mode.Fax240 => "240 LPM",
+        Mode.CW => Pick(lang, "Auto WPM / Pitch", "自动码速 / 音调"),
+        Mode.RttyAuto => Pick(lang, "Auto baud", "自动波特率"),
+        Mode.Rtty45 => "45.45 Bd",
+        Mode.Rtty50 => "50 Bd",
+        Mode.Rtty75 => "75 Bd",
+        Mode.BpskAuto => Pick(lang, "Auto rate", "自动速率"),
+        Mode.Bpsk31 => "BPSK31 (31.25 Bd)",
+        Mode.Bpsk63 => "BPSK63 (62.5 Bd)",
+        Mode.Ax25 => "1200 Bd AFSK",
+        Mode.Dtmf => Pick(lang, "16-key dual tone", "16键双音多频"),
+        Mode.Ft8 => Pick(lang, "15 s · 8-FSK", "15秒 · 8-FSK"),
+        Mode.Ft4 => Pick(lang, "7.5 s · 4-FSK", "7.5秒 · 4-FSK"),
+        Mode.AnalogTv => Pick(lang, "Auto (625 / 525)", "自动 (625 / 525行)"),
+        Mode.Tv625 => Pick(lang, "625-line (PAL/SECAM)", "625行 (PAL/SECAM)"),
+        Mode.Tv525 => Pick(lang, "525-line (NTSC)", "525行 (NTSC)"),
+        _ => ModeShortName(mode, lang)
+    };
+
+    public static string ModeDisplayName(Mode mode, UiLanguage lang) => mode switch
+    {
+        Mode.Auto => Pick(lang, "Auto (Detect)", "自动识别 (Auto)"),
+        Mode.SstvAuto => Pick(lang, "SSTV · Auto", "SSTV · 自动识别"),
+        Mode.Martin1 => "SSTV · Martin M1",
+        Mode.Martin2 => "SSTV · Martin M2",
+        Mode.Scottie1 => "SSTV · Scottie S1",
+        Mode.Scottie2 => "SSTV · Scottie S2",
+        Mode.ScottieDx => "SSTV · Scottie DX",
+        Mode.Robot36 => "SSTV · Robot 36",
+        Mode.Robot72 => "SSTV · Robot 72",
+        Mode.PD50 => "SSTV · PD 50",
+        Mode.PD90 => "SSTV · PD 90",
+        Mode.PD120 => "SSTV · PD 120",
+        Mode.PD160 => "SSTV · PD 160",
+        Mode.PD180 => "SSTV · PD 180",
+        Mode.PD240 => "SSTV · PD 240",
+        Mode.PD290 => "SSTV · PD 290",
+        Mode.FaxAuto => Pick(lang, "RadioFax · Auto", "气象传真 · 自动"),
+        Mode.Fax60 => Pick(lang, "WEFAX · Fax 60", "气象传真 · Fax 60"),
+        Mode.Fax90 => Pick(lang, "WEFAX · Fax 90", "气象传真 · Fax 90"),
+        Mode.Fax120 => Pick(lang, "WEFAX · Fax 120", "气象传真 · Fax 120"),
+        Mode.Fax240 => Pick(lang, "WEFAX · Fax 240", "气象传真 · Fax 240"),
+        Mode.CW => Pick(lang, "CW · Morse", "CW · 莫尔斯电码"),
+        Mode.RttyAuto => Pick(lang, "RTTY · Auto", "RTTY · 自动"),
+        Mode.Rtty45 => "RTTY · 45.45 Bd",
+        Mode.Rtty50 => "RTTY · 50 Bd",
+        Mode.Rtty75 => "RTTY · 75 Bd",
+        Mode.BpskAuto => Pick(lang, "PSK · BPSK Auto", "PSK · BPSK 自动"),
+        Mode.Bpsk31 => "PSK · BPSK31",
+        Mode.Bpsk63 => "PSK · BPSK63",
+        Mode.Ax25 => Pick(lang, "Packet · AX.25", "分组 · AX.25"),
+        Mode.Dtmf => Pick(lang, "DTMF · Keypad", "DTMF · 双音多频"),
+        Mode.Ft8 => Pick(lang, "FT8 · 15 s", "FT8 · 15秒"),
+        Mode.Ft4 => Pick(lang, "FT4 · 7.5 s", "FT4 · 7.5秒"),
+        Mode.AnalogTv => Pick(lang, "Analog TV · Auto", "模拟电视 · 自动"),
+        Mode.Tv625 => Pick(lang, "Analog TV · 625-line", "模拟电视 · 625行"),
+        Mode.Tv525 => Pick(lang, "Analog TV · 525-line", "模拟电视 · 525行"),
+        Mode.LiveDigitalTv => Pick(lang, "Live Digital TV (Unsupported)", "数字电视 (不支持)"),
+        _ => mode.ToString()
+    };
+
+    public static string ModeShortName(Mode mode, UiLanguage lang) => mode switch
+    {
+        Mode.Auto => Pick(lang, "AUTO", "自动"),
+        Mode.SstvAuto => Pick(lang, "SSTV Auto", "SSTV 自动"),
+        Mode.Martin1 => "Martin M1",
+        Mode.Martin2 => "Martin M2",
+        Mode.Scottie1 => "Scottie S1",
+        Mode.Scottie2 => "Scottie S2",
+        Mode.ScottieDx => "Scottie DX",
+        Mode.Robot36 => "Robot 36",
+        Mode.Robot72 => "Robot 72",
+        Mode.PD50 => "PD 50",
+        Mode.PD90 => "PD 90",
+        Mode.PD120 => "PD 120",
+        Mode.PD160 => "PD 160",
+        Mode.PD180 => "PD 180",
+        Mode.PD240 => "PD 240",
+        Mode.PD290 => "PD 290",
+        Mode.FaxAuto => Pick(lang, "Fax Auto", "传真自动"),
         Mode.Fax60 => "Fax 60",
         Mode.Fax90 => "Fax 90",
         Mode.Fax120 => "Fax 120",
         Mode.Fax240 => "Fax 240",
         Mode.CW => "CW",
+        Mode.RttyAuto => Pick(lang, "RTTY Auto", "RTTY 自动"),
         Mode.Rtty45 => "RTTY 45",
         Mode.Rtty50 => "RTTY 50",
         Mode.Rtty75 => "RTTY 75",
+        Mode.BpskAuto => Pick(lang, "BPSK Auto", "BPSK 自动"),
         Mode.Bpsk31 => "BPSK31",
         Mode.Bpsk63 => "BPSK63",
         Mode.Ax25 => "AX.25",
         Mode.Dtmf => "DTMF",
+        Mode.Ft8 => "FT8",
+        Mode.Ft4 => "FT4",
+        Mode.AnalogTv => Pick(lang, "TV Auto", "模拟电视"),
+        Mode.Tv625 => Pick(lang, "TV 625", "电视 625"),
+        Mode.Tv525 => Pick(lang, "TV 525", "电视 525"),
         Mode.LiveDigitalTv => Pick(lang, "DTV (Unsupported)", "数字电视 (不支持)"),
         _ => mode.ToString()
     };
 
     public static bool IsTextMode(Mode mode) =>
-        mode is Mode.CW or Mode.Rtty45 or Mode.Rtty50 or Mode.Rtty75 or Mode.Bpsk31 or Mode.Bpsk63 or Mode.Ax25 or Mode.Dtmf;
+        mode is Mode.CW
+            or Mode.RttyAuto or Mode.Rtty45 or Mode.Rtty50 or Mode.Rtty75
+            or Mode.BpskAuto or Mode.Bpsk31 or Mode.Bpsk63
+            or Mode.Ax25 or Mode.Dtmf
+            or Mode.Ft8 or Mode.Ft4;
 
     public static string QualityDisplayName(Quality quality, UiLanguage lang) => quality switch
     {
@@ -236,8 +446,37 @@ internal static class UiStrings
         _ => kind.ToString()
     };
 
-    public static string BuildFileFilter(InputKind kind, UiLanguage lang)
+    public static string InputKindDisplayName(InputKind kind, UiLanguage lang, bool isTv)
     {
+        if (!isTv)
+        {
+            return InputKindDisplayName(kind, lang);
+        }
+
+        return kind switch
+        {
+            InputKind.IQ8Fm => Pick(lang, "Raw I/Q 8-bit", "原始 I/Q 8位"),
+            InputKind.IQ16Fm => Pick(lang, "Raw I/Q 16-bit", "原始 I/Q 16位"),
+            InputKind.IQFloatFm => Pick(lang, "Raw I/Q Float32", "原始 I/Q Float32"),
+            InputKind.Pcm16 => Pick(lang, "Composite PCM 16-bit", "复合视频 PCM 16位"),
+            InputKind.Float32 => Pick(lang, "Composite Float32", "复合视频 Float32"),
+            _ => InputKindDisplayName(kind, lang)
+        };
+    }
+
+    public static string BuildFileFilter(InputKind kind, UiLanguage lang) =>
+        BuildFileFilter(kind, lang, isTv: false);
+
+    public static string BuildFileFilter(InputKind kind, UiLanguage lang, bool isTv)
+    {
+        if (isTv)
+        {
+            return Pick(
+                lang,
+                "TV Raw I/Q or Composite (*.raw;*.iq;*.cu8;*.cs16;*.cf32;*.f32;*.s16;*.pcm;*.bin;*.dat)|*.raw;*.iq;*.cu8;*.cs16;*.cf32;*.f32;*.s16;*.pcm;*.bin;*.dat|All Files (*.*)|*.*",
+                "电视原始 I/Q / 复合视频 (*.raw;*.iq;*.cu8;*.cs16;*.cf32;*.f32;*.s16;*.pcm;*.bin;*.dat)|*.raw;*.iq;*.cu8;*.cs16;*.cf32;*.f32;*.s16;*.pcm;*.bin;*.dat|所有文件 (*.*)|*.*");
+        }
+
         if (kind == InputKind.Wav)
         {
             return Pick(

@@ -412,9 +412,9 @@ SD_API int32_t SD_CDECL sd_sstv_align_update(
     double raw_err = measured_edge - expected;
 
     /* Persistent same-sign residuals indicate a clock step or phase jump. */
-    double step_thr = sd_max(1.8, nom * 0.00040);
+    double step_thr = sd_max(2.2, nom * 0.00045);
     if (m == 1) step_thr *= 1.5;
-    if (was_missed == 0.0)
+    if (was_missed == 0.0 && s->fast_acquire <= 0.5)
     {
         int32_t same = s->sign_run > 0.5 &&
             ((raw_err > 0.0 && s->prev_raw_error > 0.0) ||
@@ -431,17 +431,44 @@ SD_API int32_t SD_CDECL sd_sstv_align_update(
     {
         s->sign_run = 0.0;
     }
+
+    int32_t hc = (int32_t)s->history_count;
+    if (hc < 0 || hc > SD_MAX_HIST) hc = 0;
     int32_t need_run = (m == 1) ? 3 : 2;
     if (s->sign_run >= (double)need_run)
     {
         step_detected = 1;
+        /* The last two measured edges are in the new regime: recover clock slope before flushing. */
+        if (hc > 0)
+        {
+            double dx = line_index - s->h_line[hc - 1];
+            if (dx > 0.25)
+            {
+                double recent = (measured_edge - s->h_edge[hc - 1]) / dx;
+                if (sd_isfinite(recent))
+                {
+                    recent = sd_clamp(recent, pmin, pmax);
+                    double dev = recent - period;
+                    if (sd_abs(dev) > sd_max(1.2, nom * 0.00025))
+                    {
+                        double pgain = (m == 1) ? 0.25 : 0.60;
+                        period = sd_clamp(period + pgain * dev, pmin, pmax);
+                    }
+                }
+            }
+        }
+        /* Snap phase toward the true new edge while keeping the slew bounded, then discard stale regime. */
+        double snap = sd_clamp(raw_err, -nom * 0.05, nom * 0.05);
+        line_start += ((m == 1) ? 0.45 : 0.75) * snap;
+        expected = line_start + offset_nom * (period / nom);
+        raw_err = measured_edge - expected;
         s->history_count = 0.0;
         s->fast_acquire = 6.0;
         s->sign_run = 0.0;
     }
     s->prev_raw_error = raw_err;
 
-    int32_t hc = (int32_t)s->history_count;
+    hc = (int32_t)s->history_count;
     if (hc < 0 || hc > SD_MAX_HIST) hc = 0;
     if (hc > 0 && line_index <= s->last_line + 1e-9)
     {
@@ -540,12 +567,19 @@ SD_API int32_t SD_CDECL sd_sstv_align_update(
         double reg_gain_base;
         if (m == 1)
         {
-            reg_gain_base = (hc >= 6) ? 0.05 : 0.02;
+            reg_gain_base = fast > 0.5
+                ? ((hc >= 4) ? 0.12 : 0.06)
+                : ((hc >= 6) ? 0.05 : 0.02);
         }
         else
         {
-            reg_gain_base = fast > 0.5 ? 0.30 : 0.18;
-            if (hc < 4) reg_gain_base *= 0.35;
+            if (fast > 0.5)
+                reg_gain_base = (hc <= 3) ? 0.65 : 0.35;
+            else
+            {
+                reg_gain_base = 0.18;
+                if (hc < 4) reg_gain_base *= 0.35;
+            }
         }
         double reg_gain = reg_gain_base * gain * (0.45 + 0.55 * fit_q) * (0.60 + 0.40 * quality);
         reg_gain = sd_clamp(reg_gain, 0.0, 0.55);
@@ -939,6 +973,13 @@ SD_API int32_t SD_CDECL sd_fax_align_update(
         locked = missed <= hold ? 1 : 0;
         s->sign_run = 0.0;
         s->last_error = 0.0;
+        if (missed == hold + 1)
+        {
+            /* Just left holdover: drop stale pre-outage feedback for clean reacquisition. */
+            s->history_count = 0.0;
+            s->fast_acquire = 0.0;
+            s->prev_raw_error = 0.0;
+        }
         double drift = sd_clamp((period / nom - 1.0) * 1e6, -6000.0, 6000.0);
         s->period = period;
         s->drift_ppm = drift;

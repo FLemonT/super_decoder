@@ -15,6 +15,8 @@ internal sealed class StudioSession : IReceiver, IDisposable
     private Task? connectionTask;
     private long generation;
     private int sourcePid;
+    private Mode currentMode = Mode.Auto;
+    private bool useTvPipe;
     private bool connected;
     private string? connectionError;
     private bool disposed;
@@ -43,21 +45,26 @@ internal sealed class StudioSession : IReceiver, IDisposable
 
     public void Connect(int pid)
     {
-        string pipeName = BridgeProtocol.PipeName(pid);
+        if (pid <= 0)
+            throw new ArgumentOutOfRangeException(nameof(pid), pid, "Process ID must be positive.");
+
         CancellationTokenSource? previous;
         lock (gate)
         {
             if (disposed) throw new ObjectDisposedException(nameof(StudioSession));
+            bool tv = ModeRules.IsTv(currentMode);
+            string pipeName = tv ? BridgeProtocol.TvPipeName(pid) : BridgeProtocol.PipeName(pid);
             generation++;
             long token = generation;
             previous = connectionCancel;
             var next = new CancellationTokenSource();
             connectionCancel = next;
             sourcePid = pid;
+            useTvPipe = tv;
             connected = false;
             connectionError = null;
             receiver.SetLiveSource(token, resetLive: true);
-            connectionTask = Task.Run(() => RunAsync(pipeName, token, next));
+            connectionTask = Task.Run(() => RunAsync(pipeName, tv, token, next));
         }
         Cancel(previous);
     }
@@ -94,7 +101,42 @@ internal sealed class StudioSession : IReceiver, IDisposable
 
     public Diagnostics Inspect() => receiver.Inspect();
 
-    public void SetOptions(Mode mode, Quality quality) => receiver.SetOptions(mode, quality);
+    public void SetOptions(Mode mode, Quality quality)
+    {
+        CancellationTokenSource? previous = null;
+        bool updateReceiverAfter = true;
+        lock (gate)
+        {
+            currentMode = mode;
+            bool nextTv = ModeRules.IsTv(mode);
+            if (!disposed && sourcePid > 0 && nextTv != useTvPipe)
+            {
+                int pid = sourcePid;
+                string pipeName = nextTv ? BridgeProtocol.TvPipeName(pid) : BridgeProtocol.PipeName(pid);
+                // Advance generation and reset live source before switching receiver mode so
+                // in-flight frames from the superseded pipe cannot be misrouted.
+                generation++;
+                long token = generation;
+                previous = connectionCancel;
+                var next = new CancellationTokenSource();
+                connectionCancel = next;
+                useTvPipe = nextTv;
+                connected = false;
+                connectionError = null;
+                receiver.SetLiveSource(token, resetLive: true);
+                receiver.SetOptions(mode, quality);
+                updateReceiverAfter = false;
+                connectionTask = Task.Run(() => RunAsync(pipeName, nextTv, token, next));
+            }
+            else
+            {
+                useTvPipe = nextTv;
+            }
+        }
+        Cancel(previous);
+        if (updateReceiverAfter)
+            receiver.SetOptions(mode, quality);
+    }
     public void Start() => receiver.Start();
     public void Pause() => receiver.Pause();
     public void Reset() => receiver.Reset();
@@ -103,9 +145,11 @@ internal sealed class StudioSession : IReceiver, IDisposable
     public Snapshot Read() => receiver.Read();
     public string Save(Snapshot snapshot, string notes, CardFormat format, CardTemplate template) =>
         receiver.Save(snapshot, notes, format, template);
+    public int QuickCrop(int topRow) => receiver.QuickCrop(topRow);
+    public int QuickAlign() => receiver.QuickAlign();
     public string CardDirectory => receiver.CardDirectory;
 
-    private async Task RunAsync(string pipeName, long token, CancellationTokenSource own)
+    private async Task RunAsync(string pipeName, bool expectTv, long token, CancellationTokenSource own)
     {
         CancellationToken ct = own.Token;
         byte[] header = new byte[BridgeProtocol.HeaderSize];
@@ -117,33 +161,36 @@ internal sealed class StudioSession : IReceiver, IDisposable
             {
                 if (!IsCurrent(token)) break;
                 NamedPipeClientStream? pipe = null;
+                bool streamConnected = false;
                 try
                 {
                     pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.In,
                         PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                    await pipe.ConnectAsync(1800,ct).ConfigureAwait(false);
+                    await pipe.ConnectAsync(1800, ct).ConfigureAwait(false);
                     if (!MarkConnected(token)) break;
+                    streamConnected = true;
                     retryDelay = InitialRetryDelayMs;
 
                     while (!ct.IsCancellationRequested)
                     {
-                        await pipe.ReadExactlyAsync(header,ct).ConfigureAwait(false);
+                        await pipe.ReadExactlyAsync(header, ct).ConfigureAwait(false);
                         // Validate the full 48-byte header before touching the payload.
                         BridgeProtocol.FrameInfo info = BridgeProtocol.Read(header);
+                        ValidateStreamContract(info, expectTv);
                         int bytes = checked(info.Frames * 2 * sizeof(float));
-                        await pipe.ReadExactlyAsync(payload.AsMemory(0, bytes),ct).ConfigureAwait(false);
+                        await pipe.ReadExactlyAsync(payload.AsMemory(0, bytes), ct).ConfigureAwait(false);
 
                         if (ct.IsCancellationRequested || !IsCurrent(token)) break;
                         var meta = new LiveMetadata(info.Rate, info.Frequency, info.Detector,
                             info.Sequence, info.Drops, token);
-                        receiver.OfferLive(MemoryMarshal.Cast<byte,float>(payload.AsSpan(0,bytes)), meta);
+                        receiver.OfferLive(MemoryMarshal.Cast<byte, float>(payload.AsSpan(0, bytes)), meta);
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (Exception ex)
                 {
                     if (ct.IsCancellationRequested) break;
-                    MarkFault(token, ex);
+                    MarkFault(token, ex, expectTv, streamConnected);
                 }
                 finally
                 {
@@ -170,6 +217,25 @@ internal sealed class StudioSession : IReceiver, IDisposable
         }
     }
 
+    private static void ValidateStreamContract(in BridgeProtocol.FrameInfo info, bool expectTv)
+    {
+        bool isTvDetector = BridgeProtocol.IsTvDetector(info.Detector);
+        if (expectTv)
+        {
+            if (!isTvDetector)
+                throw new InvalidDataException(
+                    "Analog TV requires the wideband ATV stream; audio input is rejected. / 模拟电视需要宽带 ATV 流，已拒绝音频输入。");
+            if (info.Rate is < BridgeProtocol.TvMinRate or > BridgeProtocol.TvMaxRate)
+                throw new InvalidDataException(
+                    "Unsupported analog TV sample rate (requires 1–12 MS/s). / 模拟电视采样率不受支持（需要 1–12 MS/s）。");
+        }
+        else if (isTvDetector)
+        {
+            throw new InvalidDataException(
+                "Unexpected wideband ATV stream on audio pipe. / 音频管道收到意外的宽带 ATV 流。");
+        }
+    }
+
     private bool IsCurrent(long token)
     {
         lock (gate) return !disposed && token == generation;
@@ -188,14 +254,32 @@ internal sealed class StudioSession : IReceiver, IDisposable
         }
     }
 
-    private void MarkFault(long token, Exception ex)
+    private void MarkFault(long token, Exception ex, bool expectTv, bool streamConnected)
     {
         lock (gate)
         {
             if (disposed || token != generation) return;
             connected = false;
-            connectionError = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+            connectionError = FormatFault(ex, expectTv, streamConnected);
         }
+    }
+
+    private static string FormatFault(Exception ex, bool expectTv, bool streamConnected)
+    {
+        if (expectTv)
+        {
+            if (!streamConnected && ex is TimeoutException or FileNotFoundException or IOException)
+                return "Analog TV wideband connector not found. Update SDR# Connector and verify RawIQ support. / 未找到模拟电视宽带连接器，请更新 SDR# 连接器并确认支持 RawIQ。";
+            if (ex is InvalidDataException)
+            {
+                if (ex.Message.Contains(" / ", StringComparison.Ordinal))
+                    return ex.Message;
+                if (ex.Message.Contains("rate", StringComparison.OrdinalIgnoreCase))
+                    return "Unsupported analog TV sample rate (requires 1–12 MS/s). / 模拟电视采样率不受支持（需要 1–12 MS/s）。";
+                return $"Invalid analog TV stream header: {ex.Message} / 模拟电视流头部无效: {ex.Message}";
+            }
+        }
+        return string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
     }
 
     public void Dispose()

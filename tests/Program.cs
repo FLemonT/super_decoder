@@ -167,10 +167,16 @@ internal static class Program
     {
         if (args is ["--send"]) return V2Checks.Feed();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-        string native = Path.GetFullPath(Path.Combine(".local","native",
-            "win-"+ RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(),"SuperDecoder.Dsp.dll"));
-        NativeLibrary.SetDllImportResolver(typeof(Bank).Assembly,(name,_,_) =>
-            name.StartsWith("SuperDecoder.Dsp", StringComparison.OrdinalIgnoreCase) ? NativeLibrary.Load(native) : IntPtr.Zero);
+        string nativeDir = Path.GetFullPath(Path.Combine(".local","native",
+            "win-"+ RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()));
+        string dspNative = Path.Combine(nativeDir,"SuperDecoder.Dsp.dll");
+        string ftxNative = Path.Combine(nativeDir,"SuperDecoder.Ftx.dll");
+        DllImportResolver resolve = (name,_,_) =>
+            name.StartsWith("SuperDecoder.Dsp", StringComparison.OrdinalIgnoreCase) ? NativeLibrary.Load(dspNative) :
+            name.StartsWith("SuperDecoder.Ftx", StringComparison.OrdinalIgnoreCase) ? NativeLibrary.Load(ftxNative) :
+            IntPtr.Zero;
+        NativeLibrary.SetDllImportResolver(typeof(Bank).Assembly,resolve);
+        NativeLibrary.SetDllImportResolver(typeof(Program).Assembly,resolve);
         string folder=Directory.CreateTempSubdirectory("superdecoder-").FullName;
         try
         {
@@ -178,9 +184,19 @@ internal static class Program
             Digital();
             Storage(folder);
             Inputs.Run(folder,Check);
+            ReplayChecks.Run(Check);
             V2Checks.Run(Check);
             PanelPreview.ReleaseChecks(Check);
             V2FeatureChecks.Run(Check);
+            CwLiveChecks.Run(Check);
+            FaxMarginChecks.Run(Check);
+            CropRegressionChecks.Run(Check);
+            FamilyChecks.Run(Check);
+            SstvFreeChecks.Run(Check);
+            FtxChecks.Run(Check);
+            AnalogTvChecks.Run(Check);
+            PolicyChecks.Run(Check);
+            TvIntegrationChecks.Run(Check);
             Check(MorseSweep.Run() > 24,"CW speed and pitch sweep improves over v1.1 baseline");
             Bench();
         }

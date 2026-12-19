@@ -4,11 +4,16 @@ namespace SuperDecoder;
 
 /// <summary>
 /// Headless CLI self-test (--self-test). Runs with no UI, file, or settings side effects.
-/// Verifies real native DSP resampling + spectral peak detection and required NativeTiming exports.
+/// Verifies real native DSP resampling + spectral peak detection, required NativeTiming exports,
+/// and real native FT library loading + silent-slot decode.
 /// </summary>
 internal static class LaunchSelfTest
 {
     private const string NativeLibraryName = "SuperDecoder.Dsp";
+    private const string FtxLibraryName = "SuperDecoder.Ftx";
+    private const string FtxDecodeExportName = "sd_ftx_decode";
+    private const int FtxSlotSamples = 180_000; // 15 s at 12 kHz (one FT8 slot)
+    private const int FtxOutputCapacity = 4_096;
     private const int InputSampleRate = 48_000;
     private const double ToneHz = 1_000.0;
     private const int InputSamples = 24_000; // 0.5 s at 48 kHz -> ~6,000 samples at 12 kHz
@@ -41,12 +46,18 @@ internal static class LaunchSelfTest
                 return 2;
             }
 
+            if (!VerifyFtxLibrary(out string? ftxError))
+            {
+                WriteFailure(ftxError ?? "FT native library verification failed.");
+                return 3;
+            }
+
             return 0;
         }
         catch (Exception ex)
         {
             WriteFailure(ex.Message);
-            return 3;
+            return 4;
         }
     }
 
@@ -171,6 +182,54 @@ internal static class LaunchSelfTest
         }
 
         return true;
+    }
+
+    private static unsafe bool VerifyFtxLibrary(out string? error)
+    {
+        error = null;
+        if (!NativeLibrary.TryLoad(FtxLibraryName, typeof(LaunchSelfTest).Assembly, null, out nint handle))
+        {
+            error = $"Unable to load native library '{FtxLibraryName}'.";
+            return false;
+        }
+
+        try
+        {
+            if (!NativeLibrary.TryGetExport(handle, FtxDecodeExportName, out nint address) || address == 0)
+            {
+                error = $"Missing required native export '{FtxDecodeExportName}' in '{FtxLibraryName}'.";
+                return false;
+            }
+
+            var decode = (delegate* unmanaged[Cdecl]<float*, int, int, int, byte*, int, int>)address;
+            float[] silentSlot = new float[FtxSlotSamples];
+            byte[] output = new byte[FtxOutputCapacity];
+
+            int decodedBytes;
+            fixed (float* samplesPtr = silentSlot)
+            fixed (byte* outputPtr = output)
+            {
+                decodedBytes = decode(samplesPtr, silentSlot.Length, 0, 1, outputPtr, output.Length);
+            }
+
+            if (decodedBytes < 0)
+            {
+                error = $"Native FT decoder returned error code {decodedBytes} for a 15 s silent slot.";
+                return false;
+            }
+
+            if (decodedBytes != 0)
+            {
+                error = $"Native FT decoder returned {decodedBytes} bytes for a 15 s silent slot (expected 0 messages).";
+                return false;
+            }
+
+            return true;
+        }
+        finally
+        {
+            NativeLibrary.Free(handle);
+        }
     }
 
     private static void WriteFailure(string message)

@@ -65,6 +65,10 @@ internal static class StudioSettingsStore
                 HoldoverLines = ReadInt(root, "holdoverLines", defaults.HoldoverLines),
                 Headerless = ReadBool(root, "headerless", defaults.Headerless),
                 AntiTear = ReadBool(root, "antiTear", defaults.AntiTear),
+                QuickCrop = ReadBool(root, "quickCrop", defaults.QuickCrop),
+                ImmediateImage = ReadBool(root, "immediateImage", defaults.ImmediateImage),
+                TvFm = ReadBool(root, "tvFm", defaults.TvFm),
+                TvInvert = ReadBool(root, "tvInvert", defaults.TvInvert),
                 CwPitchHz = ReadInt(root, "cwPitchHz", defaults.CwPitchHz),
                 CwWpm = ReadInt(root, "cwWpm", defaults.CwWpm),
                 CwSnrDb = ReadDouble(root, "cwSnrDb", defaults.CwSnrDb),
@@ -109,6 +113,10 @@ internal static class StudioSettingsStore
                 writer.WriteNumber("holdoverLines", t.HoldoverLines);
                 writer.WriteBoolean("headerless", t.Headerless);
                 writer.WriteBoolean("antiTear", t.AntiTear);
+                writer.WriteBoolean("quickCrop", t.QuickCrop);
+                writer.WriteBoolean("immediateImage", t.ImmediateImage);
+                writer.WriteBoolean("tvFm", t.TvFm);
+                writer.WriteBoolean("tvInvert", t.TvInvert);
                 writer.WriteNumber("cwPitchHz", t.CwPitchHz);
                 writer.WriteNumber("cwWpm", t.CwWpm);
                 writer.WriteNumber("cwSnrDb", t.CwSnrDb);

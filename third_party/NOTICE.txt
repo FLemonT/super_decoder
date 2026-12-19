@@ -1,0 +1,76 @@
+THIRD-PARTY NOTICES AND LICENSES
+Super Decoder v2.1.0
+======================================================================
+
+Super Decoder is distributed with the following third-party open-source
+components. The complete corresponding license texts and modification notes
+are included in the source tree under third_party/ and in the application
+package under App/licenses/. All third-party components are used under
+their respective licenses; no third-party component is relicensed.
+
+----------------------------------------------------------------------
+1. ft8_lib
+----------------------------------------------------------------------
+Project:        ft8_lib
+Source:         https://github.com/kgoba/ft8_lib
+Version:        commit 9fec6ca39886edbf96f4f5e71edc76da5074e871
+Copyright:      Copyright (c) 2018 Kārlis Goba
+License:        MIT License (SPDX-License-Identifier: MIT)
+Vendored path:  third_party/ft8_lib/
+License text:   third_party/ft8_lib/LICENSE
+                Packaged as: App/licenses/ft8_lib-LICENSE.txt
+Local patches:  third_party/ft8_lib/PATCHES.md
+                Packaged as: App/licenses/ft8_lib-PATCHES.md
+Used in:        SuperDecoder.Ftx.dll (FT8/FT4 demodulation, LDPC and CRC
+                decoding, message unpacking), loaded by SuperDecoder.exe.
+                Compiled by build-native.ps1 via native/ftx/adapter.c and
+                the vendored ft8/{constants,crc,decode,encode,ldpc,
+                message,text}.c sources.
+
+Local modifications are limited to portability and safety fixes described
+in PATCHES.md (portable C replacement for stpcpy, stricter message
+validation and bounds handling, and allocation/cleanup hardening in
+common/monitor.c). The MIT copyright and permission notice above and in
+LICENSE apply to all copies, including modified versions.
+
+----------------------------------------------------------------------
+2. KISS FFT (bundled with ft8_lib)
+----------------------------------------------------------------------
+Project:        KISS FFT
+Source:         https://github.com/mborgerding/kissfft
+Version:        Vendored via kgoba/ft8_lib commit
+                9fec6ca39886edbf96f4f5e71edc76da5074e871
+Copyright:      Copyright (c) 2003-2010, Mark Borgerding. All rights reserved.
+License:        BSD 3-Clause "New" or "Revised" License
+                (SPDX-License-Identifier: BSD-3-Clause)
+Vendored path:  third_party/ft8_lib/fft/
+License text:   third_party/ft8_lib/fft/BSD-3-Clause.txt
+                Packaged as: App/licenses/kissfft-BSD-3-Clause.txt
+Local patches:  None (vendored files are unmodified upstream sources)
+Used in:        SuperDecoder.Ftx.dll (FFT implementation used by ft8_lib),
+                loaded by SuperDecoder.exe.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the copyright notice, the list
+of conditions, and the disclaimer in BSD-3-Clause.txt are retained. The
+name of the copyright holder or contributors may not be used to endorse
+or promote derived products without specific prior written permission.
+
+----------------------------------------------------------------------
+3. Other components and warranty disclaimer
+----------------------------------------------------------------------
+The remaining Super Decoder source code (including the managed
+application and the freestanding DSP library SuperDecoder.Dsp.dll) is
+original project code unless otherwise stated in the file. The SDRSharp
+compatibility assemblies under compat/ are minimal compile-time interface
+stubs for interoperability and are not copied from or distributed as SDR#
+or other third-party binaries. No GPL, LGPL, AGPL or other copyleft
+source code is included in this distribution.
+
+THE THIRD-PARTY SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+THE FULL DISCLAIMER AND CONDITIONS FOR EACH COMPONENT ARE IN THE LICENSE
+FILES LISTED ABOVE.
+
+For build and usage details see docs/open-source.md in the source tree.

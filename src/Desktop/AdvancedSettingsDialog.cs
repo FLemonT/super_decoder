@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Windows.Forms;
@@ -30,7 +31,11 @@ internal sealed class AdvancedSettingsDialog : Form
     private readonly NumericUpDown _loopGain = CreateNumeric(0.10m, 2.00m, 2, 0.05m);
     private readonly NumericUpDown _holdoverLines = CreateNumeric(1, 40, 0, 1);
     private readonly CheckBox _headerlessCheck = CreateCheck();
+    private readonly CheckBox _immediateImageCheck = CreateCheck();
     private readonly CheckBox _antiTearCheck = CreateCheck();
+    private readonly CheckBox _quickCropCheck = CreateCheck();
+    private readonly CheckBox _tvFmCheck = CreateCheck();
+    private readonly CheckBox _tvInvertCheck = CreateCheck();
     private readonly NumericUpDown _cwPitch = CreateNumeric(0, 1400, 0, 10);
     private readonly NumericUpDown _cwWpm = CreateNumeric(0, 50, 0, 1);
     private readonly NumericUpDown _cwSnr = CreateNumeric(3, 24, 1, 0.5m);
@@ -71,8 +76,8 @@ internal sealed class AdvancedSettingsDialog : Form
             fonts,
             L("Advanced reception settings", "高级接收设置"),
             L(
-                "Fine-tune timing recovery, signal gating and CW decoding. Changes apply to live SDR# reception and file decoding together.",
-                "精细调整时序恢复、信号门限与 CW 解码。设置同时应用于 SDR# 实时接收和文件解码。"));
+                "Fine-tune timing recovery, analog TV demodulation, signal gating and CW decoding. Changes apply to live SDR# reception and file decoding together.",
+                "精细调整时序恢复、模拟电视解调、信号门限与 CW 解码。设置同时应用于 SDR# 实时接收和文件解码。"));
 
         _scroll = new Panel
         {
@@ -263,7 +268,7 @@ internal sealed class AdvancedSettingsDialog : Form
             numeric.ForeColor = _theme.TextPrimary;
         }
 
-        foreach (CheckBox check in new[] { _headerlessCheck, _antiTearCheck })
+        foreach (CheckBox check in new[] { _headerlessCheck, _immediateImageCheck, _antiTearCheck, _quickCropCheck, _tvFmCheck, _tvInvertCheck })
         {
             check.Font = _fonts.BodyBold;
             check.BackColor = _theme.BaseBack;
@@ -335,11 +340,47 @@ internal sealed class AdvancedSettingsDialog : Form
             checkStyle: true);
 
         AddRow(
+            L("Immediate image preview (free-run before sync)", "即时图像预览（同步前自由扫描）"),
+            _immediateImageCheck,
+            L(
+                "When a specific Fax or SSTV mode is selected, start drawing lines immediately before sync locks so weak or mid-transmission signals stay visible.",
+                "手动选择特定传真或 SSTV 模式时，在同步锁定前立即开始绘制扫描行，便于查看弱信号或中途切入的信号。"),
+            checkStyle: true);
+
+        AddRow(
             L("Anti-tear reconstruction", "防撕裂重建"),
             _antiTearCheck,
             L(
                 "Rebuilds missing or skewed lines using holdover timing and neighboring lines to reduce tearing.",
                 "利用保持时序与相邻行重建缺失或倾斜的行，减少画面撕裂。"),
+            checkStyle: true);
+
+        AddGroup(L("IMAGE TOOLS", "图像工具"));
+
+        AddRow(
+            L("Quick crop line", "快速裁剪线"),
+            _quickCropCheck,
+            L(
+                "Shows a draggable horizontal crop line over received images. Click Quick Crop to delete everything decoded above the line, useful for clearing noise when no image start signal was received.",
+                "在接收的图像上显示可上下拖动的裁剪线；点击“快速裁剪”可删除裁剪线上方已解码的图像，适合未收到图像起始信号时清理大量噪声。"),
+            checkStyle: true);
+
+        AddGroup(L("ANALOG TV", "模拟电视"));
+
+        AddRow(
+            L("FM video demodulation (raw I/Q)", "FM 视频解调（原始 I/Q）"),
+            _tvFmCheck,
+            L(
+                "Demodulate raw I/Q TV inputs as FM video (e.g. amateur ATV) instead of the default negative-modulation AM broadcast TV.",
+                "将原始 I/Q 电视输入按 FM 视频解调（如业余电视 ATV），关闭时默认按负调制 AM 广播电视解调。"),
+            checkStyle: true);
+
+        AddRow(
+            L("Invert TV video polarity", "反转电视图像极性"),
+            _tvInvertCheck,
+            L(
+                "Invert luminance polarity for analog TV (useful for positive-modulation AM or inverted composite baseband video).",
+                "反转模拟电视亮度极性（适用于正调制 AM 或反相复合视频基带）。"),
             checkStyle: true);
 
         AddGroup(L("CW DECODING", "CW 电报解码"));
@@ -479,7 +520,11 @@ internal sealed class AdvancedSettingsDialog : Form
         SetNumeric(_loopGain, t.LoopGain);
         SetNumeric(_holdoverLines, t.HoldoverLines);
         _headerlessCheck.Checked = t.Headerless;
+        _immediateImageCheck.Checked = t.ImmediateImage;
         _antiTearCheck.Checked = t.AntiTear;
+        _quickCropCheck.Checked = t.QuickCrop;
+        _tvFmCheck.Checked = t.TvFm;
+        _tvInvertCheck.Checked = t.TvInvert;
         SetNumeric(_cwPitch, t.CwPitchHz);
         SetNumeric(_cwWpm, t.CwWpm);
         SetNumeric(_cwSnr, t.CwSnrDb);
@@ -572,7 +617,11 @@ internal sealed class AdvancedSettingsDialog : Form
             LoopGain = (double)_loopGain.Value,
             HoldoverLines = (int)_holdoverLines.Value,
             Headerless = _headerlessCheck.Checked,
+            ImmediateImage = _immediateImageCheck.Checked,
             AntiTear = _antiTearCheck.Checked,
+            QuickCrop = _quickCropCheck.Checked,
+            TvFm = _tvFmCheck.Checked,
+            TvInvert = _tvInvertCheck.Checked,
             CwPitchHz = cwPitch,
             CwWpm = cwWpm,
             CwSnrDb = (double)_cwSnr.Value,

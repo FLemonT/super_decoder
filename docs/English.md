@@ -1,79 +1,213 @@
-# Super Decoder v2.0.0 for SDR#
+# Super Decoder v2.1.0
 
-[Download Windows x64](https://github.com/FLemonT/super_decoder/releases/download/v2.0.0/SuperDecoder-Windows-x64.zip) · [x86](https://github.com/FLemonT/super_decoder/releases/download/v2.0.0/SuperDecoder-Windows-x86.zip) · [ARM64](https://github.com/FLemonT/super_decoder/releases/download/v2.0.0/SuperDecoder-Windows-arm64.zip) · [Releases](https://github.com/FLemonT/super_decoder/releases) · [中文说明](../README.md) · [Validation](validation.md) · [Architecture](architecture.md) · [Bridge protocol](protocol.md)
+[简体中文说明](../README.md) · [Architecture](architecture.md) · [SDB2 pipe protocol](protocol.md) · [Open-source notices](open-source.md) · [Validation record](validation.md) · [Releases](https://github.com/FLemonT/super_decoder/releases)
 
-![Standalone desktop application in English decoding a synthetic Martin 1 signal](panel-en.png)
+Super Decoder is a standalone Windows desktop receiver and decoder for live SDR# reception and local recording analysis. The complete feature set runs in the separate `SuperDecoder.exe` app; SDR# only loads the lightweight **Super Decoder Connector** bridge plugin. v2.1.0 adds FT8/FT4 and analog TV reception, category/variant mode selection, free-run provisional image preview before sync, RadioFax black-bar Quick Align and time-based Quick Crop, improved CW tracking, six card templates, and live replay.
 
-*Standalone desktop application screenshot showing a decoded synthetic Martin 1 signal with simulated tuning metadata.*
+- **Standalone app**: .NET 8 WinForms, self-contained, with Simplified Chinese / English switching. Resampling/filtering, timing adaptation, and image reconstruction kernels live in the freestanding C native library `SuperDecoder.Dsp.dll`; CW, signal classification, and auto arbitration are managed; FT8/FT4 are decoded by `SuperDecoder.Ftx.dll` built from `ft8_lib`; both native libraries are loaded only by the app.
+- **Lightweight Connector**: installed as `SDRSharp.SuperDecoderConnector.dll`. It reads SDR# `FilteredAudioOutput` (narrowband audio/RAW) and, when available, wideband `RawIQ` (analog TV), and sends samples with metadata to the app over local named pipes using the SDB2 protocol. No virtual sound card or audio routing is required.
+- **No software tuning control**: set frequency, detector, bandwidth, and RAW mode in SDR#. The app only receives data and sends no tuning, filter, or script commands to SDR#.
+- **Two input paths**: launch the app directly for local WAV, raw audio, and I/Q/composite-video files, or connect to a running SDR# with `--source <SDR# process ID>` (or open it from the Connector). The app owns sessions, resampling, protocol state, cache, archive, cards, replay, and the user interface.
 
-Super Decoder v2 is an offline Windows decoding suite for SDR#, split into two cooperating components.
+```text
+SDR# + Super Decoder Connector ──SDB2 / local named pipe──▶ Super Decoder (SuperDecoder.exe)
+                                                              ├─ SuperDecoder.Dsp.dll (freestanding C)
+                                                              └─ SuperDecoder.Ftx.dll (ft8_lib + KISS FFT)
+```
 
-- **Super Decoder Connector** (`SDRSharp.SuperDecoderConnector.dll`) — a thin AnyCPU SDR# plug-in that reads `FilteredAudioOutput` without modifying host buffers and streams retuned audio or RAW I/Q over a current-user named pipe (`SDB2`). No virtual audio cable is required.
-- **Super Decoder** (`SuperDecoder.exe`) — a standalone desktop application that owns sessions, resampling, protocol decoders, timing recovery, rolling audio memory, card storage, the reception archive and live diagnostics. It launches automatically when the plug-in panel opens, or runs standalone for local recordings.
+Neither side loads the other's assemblies, and the native DSP libraries are never loaded into SDR#. The pipe carries data in one direction only. See [protocol.md](protocol.md) for the frame layout, naming rules, and timing constraints.
 
-Core DSP and timing kernels live in a freestanding native C DLL (`SuperDecoder.Dsp.dll`) built for x64, x86 and ARM64. The plug-in and desktop app never load each other's assemblies.
+### Interface preview
 
-## Install and start
-
-1. Close SDR#. Download `SuperDecoder-Windows-x64.zip`, `SuperDecoder-Windows-x86.zip` or `SuperDecoder-Windows-arm64.zip` and extract the archive completely, keeping all root files and the `App` folder together.
-2. Run **Install.cmd** from the extracted folder and select the SDR# executable you use (`SDRSharp.exe`, `SDRSharp.dotnet8.exe`, `SDRSharp.dotnet9.exe` or `SDRSharp.dotnet10.exe`, build 1921 or newer).
-3. The installer reads the plug-in folder from `SDRSharp.config`, stages files first, verifies SHA-256 checksums (`App.sha256` and `SDRSharp.SuperDecoderConnector.dll.sha256`), runs a headless startup DSP self-test (`SuperDecoder.exe --self-test`) on the staged app and then swaps into `%LOCALAPPDATA%\SuperDecoder\App` and the SDR# plug-in folder. Any failure rolls back automatically.
-4. Start SDR# and open **Super Decoder Connector** from the plug-in menu. Opening the panel launches the desktop app with `--source <SDR# PID>` (or click Launch App). You can also launch **Super Decoder** from the Start menu and drop a WAV file into the window to decode it offline.
-
-**v1 coexistence**　The installer manages only `SDRSharp.SuperDecoderConnector.dll` and leaves any legacy v1 `SDRSharp.SuperDecoder.dll` untouched. Legacy v1 does not implement `SDB2` and cannot feed the v2 desktop app.
-
-**Offline operation and manual updates**　Super Decoder runs completely offline with no background network requests or auto-updater. To check for a new release on demand, select **Updates**. The app asks the GitHub API for the latest stable release and compares versions. Select **Open Releases Page** to open [GitHub Releases](https://github.com/FLemonT/super_decoder/releases/latest) in your browser.
-
-- **Core-only update**　Manually download and extract a fresh release ZIP, close the Super Decoder desktop app and run **Update.cmd**. This requires an existing Super Decoder installation and replaces only `%LOCALAPPDATA%\SuperDecoder\App`, preserving the SDR# connector, cards and preferences (pass `-AllowDowngrade` if rolling back).
-- **When the Connector changes**　Close SDR# and re-run **Install.cmd** whenever a release updates the Connector or you need to install or refresh the SDR# plug-in.
-
-**Integrity and signing**　Release binaries and scripts are not Authenticode-signed, so Windows SmartScreen may prompt on first run. Verify downloaded archives with the published `.sha256` sidecars; installation and updates also enforce staged SHA-256 verification and the startup DSP self-test.
-
-**Compatibility and uninstall**　The Connector is a managed AnyCPU DLL targeting .NET 8, and the desktop app is published self-contained per architecture with no separate .NET runtime needed. The Connector targets desktop SDR# 1921 and newer and has been checked for plug-in loading, panel creation and audio hook registration on local SDR# 1921/1922 installs without live RF hardware. ARM64 packages are cross-built and structurally verified only, with no native ARM64 hardware testing. ARM32 is unsupported. Optional switches include `-AppOnly`, `-DesktopShortcut`, `-Quiet`, `-InstallRoot` and `-Uninstall` (cards and settings are preserved); run `Install.cmd -Help` for details.
-
-## Reception and features
-
-| Decoder | Coverage |
+| Simplified Chinese | English |
 | --- | --- |
-| Analog SSTV | Martin M1/M2, Scottie S1/S2/DX, Robot 36/72 and PD 50/90/120/160/180/240/290 |
-| RadioFax / WEFAX | IOC 576 at 60, 90, 120 and 240 LPM, black 1500 Hz and white 2300 Hz |
-| Telegraphy | International Morse (automatic 5–50 WPM and pitch tracking) and ITA2 RTTY at 45.45, 50 or 75 baud with reverse detection |
-| Digital | BPSK31/63 around 1000 Hz, AX.25 Bell 202 AFSK 1200 with FCS check, 16-key DTMF |
-| Inputs | SDR# audio and narrowband RAW I/Q over the pipe, plus local WAV, raw audio and interleaved I/Q files |
+| ![简体中文界面](panel-zh.png) | ![English interface](panel-en.png) |
 
-- **Auto mode and timing recovery**　Auto mode combines candidate sync, real output, confidence and a 256-bin spectrum with signal-family scoring, staying in search when evidence is weak. SSTV checks VIS first and falls back to multi-line sync consensus with buffer replay. Native C kernels perform robust regression, PLL tracking, dropout detection and anti-tear line reconstruction for SSTV and WEFAX, with Adaptive, Stable and Manual alignment. FT8, DMR and live digital TV are not implemented.
-- **Diagnostics and tuning-change prompt**　The desktop window displays a 256-bin spectrum, alignment drift and lock telemetry, CW pitch/WPM/SNR and signal-family rankings. **SDR# Source** lists local SDR# processes to connect or disconnect. When SDR# frequency or detector changes while a saveable live result exists, the app prompts to save the previous reception under the old tuning metadata.
-- **Settings and archive**　**Advanced Settings** persists alignment, anti-tear, headerless, CW, spectral gate, minimum confidence and audio retention (10–900 s, default 300 s) to `%LOCALAPPDATA%\SuperDecoder\studio-settings.json` and applies changes live. **Archive** browses `%LOCALAPPDATA%\SuperDecoder\Cards` with previews, built-in WAV playback and one-click **Decode Again**.
-- **Performance tiers**　Eco reduces image interpolation and post-processing, Balanced suits general use and Detail adds reconstruction work. If dropped blocks increase, switch to Eco and pick a single known protocol.
+## Download and install
 
-## Files and cards
+Select the package for your **Windows architecture**, not for whether SDR# is 32-bit or 64-bit: the Connector is an AnyCPU bridge DLL, while the standalone app and native DLLs must match Windows.
 
-WAV accepts mono or stereo PCM 8, 16, 24, 32 and float32; raw mono accepts little-endian PCM16 and float32 from 8 to 384 kHz. Interleaved I/Q supports unsigned IQ8, signed IQ16 and float32 for FM, and signed IQ16 for USB or LSB, up to 2.4 MS/s on channel-centered recordings.
+| Windows architecture | v2.1.0 package |
+| --- | --- |
+| x64 | [SuperDecoder-Windows-x64.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.1.0/SuperDecoder-Windows-x64.zip) |
+| x86 | [SuperDecoder-Windows-x86.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.1.0/SuperDecoder-Windows-x86.zip) |
+| ARM64 | [SuperDecoder-Windows-arm64.zip](https://github.com/FLemonT/super_decoder/releases/download/v2.1.0/SuperDecoder-Windows-arm64.zip) |
 
-Choose **Save as** and **Style**, then click **Save Card**. Cards are stored under `%LOCALAPPDATA%\SuperDecoder\Cards`. Empty results, Auto search and unsupported live digital TV cannot be saved.
+The ARM64 package is a working cross-build and has not been validated on real ARM64 hardware. On ARM64 Windows, the x64 app package requires Windows 11; otherwise choose the package matching Windows.
+
+1. Close SDR# and any running Super Decoder. Extract the downloaded ZIP and keep its directory structure intact.
+2. Run **Install.cmd** and select the SDR# executable you normally use (build 1921 or newer). The installer checks that the app package matches the Windows architecture, verifies every entry in `App.sha256` (including `SuperDecoder.Ftx.dll` and the license files) and the Connector SHA-256, runs a headless `--self-test` on the staged app, and only then swaps files in; failed upgrades roll back.
+3. The app is installed at `%LOCALAPPDATA%\SuperDecoder\App\SuperDecoder.exe`. The Connector is installed as `SDRSharp.SuperDecoderConnector.dll` in SDR#'s plugin folder, which is read from `core.pluginsDirectory` in `SDRSharp.config` and defaults to `Plugins` beside SDR#.
+4. Start the app from its shortcut, Explorer, or the SDR# plugins menu. Installation is per-user, writes no registry entries, and performs no network access.
+
+**Legacy plugin**: the installer only manages its own `SDRSharp.SuperDecoderConnector.dll` and standalone app. It does not modify or remove the legacy v1 plugin (`SDRSharp.SuperDecoder.dll`). That plugin decodes inside SDR# and does not implement SDB2, so it cannot feed v2. If resources are constrained, do not capture with the legacy plugin and the Connector at the same time.
+
+Common `Install.cmd` options:
+
+| Command | Effect |
+| --- | --- |
+| `.\Install.cmd` | Select SDR# and install the app and Super Decoder Connector. |
+| `.\Install.cmd -SdrSharp "<path to SDR#>"` | Use the specified SDR# executable without showing a file picker. |
+| `.\Install.cmd -AppOnly` | Install only the app; SDR# is not required and the plugin folder is untouched. Combined with `-Uninstall`, removes only the app. |
+| `.\Install.cmd -DesktopShortcut` | Also create or update the current user's desktop shortcut. |
+| `.\Install.cmd -UpdateOnly [-AllowDowngrade]` | Upgrade only an existing marked app install while preserving the Connector, cards, and settings. |
+| `.\Install.cmd -Uninstall` | Remove the app, the Connector, and the installer-created shortcut; keep the archive, cards, and user settings. |
+
+To uninstall, run `Install.cmd -Uninstall` from the extracted package and select the same SDR# executable. To remove only the app, use `Install.cmd -Uninstall -AppOnly`; the Connector and any legacy plugin are left untouched.
+
+## Workflow
+
+### Direct launch: offline files
+
+- Double-click `%LOCALAPPDATA%\SuperDecoder\App\SuperDecoder.exe` or its shortcut. SDR# and the Connector are not required.
+- Open local WAV, headerless RAW (raw audio), interleaved I/Q, or analog-TV composite/raw-I/Q files. Files are decoded in the background and can be cancelled; completed results are kept for the archive, replay with current settings, or card export.
+- Switch the interface between Simplified Chinese and English at any time.
+
+### Live connection: `--source`
+
+1. Start SDR#, with Super Decoder Connector installed. In SDR#, tune to the target frequency and choose a suitable detector, filter, and bandwidth; for example HF SSTV commonly starts with USB, FT8/FT4 uses USB audio around 12 kHz, 1200 baud packet can start with NFM, and analog TV needs wideband RawIQ (1–12 MS/s). The app does not tune SDR# for you.
+2. Open Super Decoder Connector from the SDR# plugins menu, or run manually:
+
+   ```powershell
+   & "$env:LOCALAPPDATA\SuperDecoder\App\SuperDecoder.exe" --source <PID>
+   ```
+
+   The plugin passes `--source <SDR# process ID>` when launching or connecting the app; the PID distinguishes multiple SDR# processes running under the same user.
+3. Narrowband modes read SDB2 data from the named pipe `SuperDecoder.v2.<PID>` (demodulated audio or narrowband RAW I/Q). When an analog-TV mode is selected, the app switches to the wideband named pipe `SuperDecoder.v2.<PID>.tv` carrying center-frequency I/Q with detector `"ATV"`. The Connector has no full-band data.
+4. Live retuning, changing the source or decoder mode, changing detector settings, or a discontinuity in block sequence, dropped-block count, or sample rate makes the app rebuild its time-domain state and start a new reception session. When only mode/quality/tuning settings change on the same channel, the recent 30 seconds of cached audio are replayed into the new decoder (also while paused) so switching does not miss the start of a signal. Save the current result first; paused results and completed file results are not cleared by a new background connection.
+
+## Category selection and modes
+
+The receiver controls use two drop-downs: **category** and **variant/parameter**:
+
+- Selecting a **category** immediately starts decoding with that family's default auto mode (clearing the current buffer). Selecting **SSTV** runs `SstvAuto` to match all SSTV sub-modes; selecting **RadioFax** runs `FaxAuto` to try 60/90/120/240 LPM and automatically match the line rate; RTTY and BPSK also have family auto modes.
+- The **variant** drop-down optionally fixes specific parameters or modes: RadioFax 60/90/120/240 LPM, specific SSTV modes, RTTY 45.45/50/75 Bd, BPSK31/63, FT8/FT4, or analog-TV 625/525 lines. Auto and manual can be switched at any time; switching clears the current buffer.
+- **Auto (All)** is the global heuristic search over the classic SSTV/RadioFax/CW/RTTY/BPSK/AX.25/DTMF decoders (it does not include separately selected FT8/FT4/analog TV, and does not enable free-running image preview).
+
+| Category | Supported scope | Card export |
+| --- | --- | --- |
+| SSTV | `SstvAuto`; manual Martin M1/M2, Scottie S1/S2/DX, Robot 36/72, PD 50/90/120/160/180/240/290 | Image cards |
+| RadioFax / WEFAX | `FaxAuto`; manual 60/90/120/240 LPM, IOC 576, black 1500 Hz / white 2300 Hz; black-bar Quick Align and time-based Quick Crop | Image cards |
+| CW | International Morse; automatic pitch/speed tracking, unlock and re-acquire after long silence at a new pitch/speed, usable at low gain; manual pitch/WPM | Text cards |
+| RTTY | `RttyAuto`; manual 45.45/50/75 Bd at 2125/2295 Hz with automatic reverse attempt | Text cards |
+| BPSK | `BpskAuto`; manual BPSK31/63 near 1000 Hz | Text cards |
+| AX.25 Packet | Bell 202 AFSK 1200 Bd, FCS validated, shows callsigns, path, and information | Text cards |
+| DTMF | 16-key dual-tone multi-frequency | Text cards |
+| FT8 / FT4 | Receive-only text, 12 kHz USB audio, rolling windows without UTC slot alignment and duplicate suppression; output only after CRC/LDPC validation; quality affects oversampling and search cost | Not supported |
+| Analog TV (ATV) | `AnalogTv` auto 625/525; manual `Tv625` (PAL/SECAM 625/50) and `Tv525` (NTSC 525/59.94); monochrome, 1–12 MS/s raw I/Q (AM envelope or FM discriminator) and composite video, H/V sync with automatic standard detection, free-running raster and auto levels; no color or audio | Not supported |
+
+### Immediate decoding (free-run before sync)
+
+To avoid missing weak or mid-transmission signals, image modes start scanning immediately and show a **provisional preview** before sync lock (the viewer displays a "Free-run preview · not locked" badge and `Snapshot.Provisional = true`):
+
+- `FaxAuto` free-runs a provisional Fax 120 image until the correct LPM (60/90/120/240) is locked, then switches to the real result.
+- `SstvAuto` free-runs a provisional Martin M1 image before VIS/sync detection; fixed SSTV modes free-run the selected mode. Once the primary decoder confirms a valid image at or above the confidence gate, the display switches seamlessly to the confirmed result.
+- Fixed RadioFax modes free-run at the selected line rate; analog TV keeps outputting a free-running raster even without any sync (marked provisional).
+- The `ImmediateImage` advanced toggle disables provisional image preview for image modes; global Auto remains in search mode. FT8/FT4 and text modes do not use free-run preview and decode under their own frame/text rules.
+
+### RadioFax quick tools
+
+- **Quick Align (RadioFax only)**: locates the stationary full-height WEFAX black margin strip (nominally about 4.2% of line width; accepted strip widths are 2.2%–7.5% of line width, allowing circular wrap and noise), rotates all decoded rows left so the strip starts at the left edge, and applies the accumulated shift to following scanlines until a new page begins. If no reliable unique black bar is found it reports "RadioFax black bar not found" and leaves the image untouched. It corrects horizontal phase only; line rate is still determined by auto-LPM detection or the manual variant.
+- **Quick Crop**: useful when the start signal was missed. Drag the crop line and click Quick Crop to delete decoded rows above it while keeping subsequent rows streaming below the cropped top. In RadioFax modes, right-click the Crop button (or click/double-click the crop-line label) to enter **relative seconds from the current top image row**, rounded to the nearest complete scanline at the active LPM. Cropping affects image rows only, not the cached WAV; a provisional image replaced by a confirmed lock uses the new confirmed image. Repeated crops and continued streaming are supported, and the offset resets on a new page/frame.
+
+## Detector settings (`src/Professional.cs`)
+
+Timing adaptation, CW, immediate image preview, quick crop, TV polarity, and auto-acceptance thresholds are defined by the immutable `Tuning` session contract in `src/Professional.cs` and apply to both file and live decoding. Changed settings apply to the current session.
+
+| Field | Allowed values | Default | Purpose |
+| --- | --- | --- | --- |
+| `Alignment` (`AlignmentMode`) | `Adaptive` / `Stable` / `Manual` | `Adaptive` | Timing alignment mode |
+| `ClockPpm` | -6000 to 6000 | 0 | Clock error compensation (ppm) |
+| `PhaseMs` | -100 to 100 | 0 | Phase offset (ms, manual mode) |
+| `LoopGain` | 0.1 to 2 | 1 | Timing loop gain |
+| `HoldoverLines` | 1 to 40 | 8 | Lines held through a short timing loss |
+| `Headerless` | `true` / `false` | `true` | Allow headerless acquisition |
+| `AntiTear` | `true` / `false` | `true` | Image anti-tear processing |
+| `QuickCrop` | `true` / `false` | `true` | Show the draggable quick-crop line |
+| `ImmediateImage` | `true` / `false` | `true` | Free-run provisional image preview before sync |
+| `TvFm` | `true` / `false` | `false` | FM discriminator for raw-I/Q TV input (otherwise negative-modulation AM envelope) |
+| `TvInvert` | `true` / `false` | `false` | Invert TV video polarity (positive AM or inverted composite baseband) |
+| `CwPitchHz` | 0 (auto) or 250 to 1400 | 0 (auto) | CW pitch (Hz) |
+| `CwWpm` | 0 (auto) or 5 to 50 | 0 (auto) | CW speed (WPM) |
+| `CwSnrDb` | 3 to 24 | 7 | CW SNR threshold (dB) |
+| `GateDb` | -120 to -20 | -85 | Spectral gate (dBFS) |
+| `MinConfidence` | 0.35 to 0.95 | 0.55 | Minimum confidence for auto/family candidate acceptance |
+| `AudioHistorySeconds` | 10 to 900 | 300 | In-memory audio cache and card WAV duration limit |
+
+The `Diagnostics` record exposes `DriftPpm`, `ErrorMs`, `Missed`, `Locked`, `TrackedMode`, `PitchHz`, `Wpm`, `SnrDb`, `Spectrum`, and `Candidates` for inspecting timing error, lock state, CW measurements, spectrum, and candidate scores.
+
+## File input, archive, and cards
+
+### File input
+
+- **WAV**: reads the header automatically and accepts mono or stereo PCM 8/16/24/32-bit and Float32. Stereo is mixed to mono. Audio sample rates range from 8 to 384 kHz.
+- **Raw audio**: mono PCM16 or Float32. Headerless RAW input requires an explicit numeric format and sample rate. Multi-byte values are little-endian.
+- **Narrowband interleaved I/Q**: stored as I then Q and already tuned to the target channel. FM accepts unsigned IQ8, signed IQ16, and IQ Float32; USB/LSB accept signed IQ16; up to 2.4 MS/s.
+- **Analog TV file input**: in analog-TV modes, import 1–12 MS/s raw interleaved I/Q (`IQ8Fm`/`IQ16Fm`/`IQFloatFm`, optionally with `TvFm`) or normalized mono composite video (`Pcm16`/`Float32`). Analog-TV modes reject ordinary WAV and low-rate audio files.
+- Files are processed in the background and can be cancelled; completed results are kept. If a file has no reliable tuning metadata, cards mark the frequency as unknown.
+
+### Archive and cards
+
+The app owns the reception cache, archive, and card export. Completed results are kept in the app archive and can be exported as cards on demand. The archive, saved cards, and user settings live outside the program directory and are kept across upgrades and uninstall.
+
+**Only saveable image and text results support cards**: SSTV, RadioFax, CW, RTTY, BPSK31/63, AX.25, and DTMF can be saved. FT8, FT4, analog TV (`AnalogTv`/`Tv625`/`Tv525`), `LiveDigitalTv`, auto-search/family-auto states, and empty results are rejected in the UI and in the save layer without leaving partial files.
+
+| Save format | Contents |
+| --- | --- |
+| Single HTML file (default) | Offline page with reception details such as frequency, optional notes, and text or an embedded image. |
+| HTML + WAV folder | One folder per card; open `index.html` to view the result and play `audio.wav`. Send the whole folder when sharing. |
+| PNG image | Single image showing only frequency, detector, decoder mode, UTC time, and the decoded result. Notes, file paths, and audio are omitted. Use HTML when a long message needs the full text. |
+
+For cards with audio, `audio.wav` is the mono audio actually fed to the decoder (12 kHz, 16-bit PCM), keeping at most the most recent five minutes (adjustable to 10–900 seconds). After about two seconds without a new result, the previous clip is held so long silence does not overwrite the signal; the latest segment is used once results resume. The audio cache stays in memory and is written to disk only when a card format containing audio is saved.
+
+### Card templates and previews
+
+Six templates are built in: `Studio`, `Midnight`, `Field`, `Blueprint`, `Washi`, and `Copper`. PNG and HTML cards share the same template palette and decorations, and the "Style" drop-down exposes all six. The previews below use a simulated Martin 1 color bar image and RTTY text:
 
 | Studio | Midnight | Field log |
 | --- | --- | --- |
-| ![Studio SSTV](cards/studio.png) | ![Midnight SSTV](cards/midnight.png) | ![Field SSTV](cards/field.png) |
-| ![Studio RTTY](cards/studio-text.png) | ![Midnight RTTY](cards/midnight-text.png) | ![Field RTTY](cards/field-text.png) |
+| ![Studio image card](cards/studio.png) | ![Midnight image card](cards/midnight.png) | ![Field log image card](cards/field.png) |
+| ![Studio text card](cards/studio-text.png) | ![Midnight text card](cards/midnight-text.png) | ![Field log text card](cards/field-text.png) |
 
-- **HTML file** — offline page with frequency (when known), detector, mode, UTC timestamp, notes and decoded text or an embedded PNG.
-- **HTML + WAV folder** — offline player in `index.html` alongside `audio.wav` (mono 12 kHz 16-bit PCM from the rolling in-memory buffer, held after ~2 s of silence). Keep the folder together when sharing.
-- **PNG image** — single image with frequency, detector, mode, UTC time and decoded output only, without notes or audio.
+| Blueprint | Washi | Copper |
+| --- | --- | --- |
+| ![Blueprint image card](cards/blueprint.png) | ![Washi image card](cards/washi.png) | ![Copper image card](cards/copper.png) |
+| ![Blueprint text card](cards/blueprint-text.png) | ![Washi text card](cards/washi-text.png) | ![Copper text card](cards/copper-text.png) |
 
-Unsaved audio stays in memory only. Startup, pre-save and periodic maintenance clean abandoned staging folders and stale temporary files.
+### Archive browser
+
+The **Archive** button browses the card directory with HTML/PNG/HTML+WAV listing, in-app text and image previews, WAV playback, open in Explorer, and one-click re-decode of a saved `audio.wav` with the current advanced settings.
+
+## Architecture and deployment
+
+- **Process isolation**: SDR# loads only `SDRSharp.SuperDecoderConnector.dll`. The standalone .NET 8 WinForms app owns resampling, protocol state, automatic recognition, cache, archive, cards, replay, and the user interface; `SuperDecoder.Dsp.dll` and `SuperDecoder.Ftx.dll` are loaded only by the app.
+- **Capture never blocks the host**: inside audio/RawIQ callbacks, the Connector only copies samples and metadata into a preallocated bounded queue; a background thread writes SDB2 to the named pipe. Callbacks perform no file I/O, no pipe writes, no waiting for the app, and keep no host pointers. When the queue is full, data is counted and skipped.
+- **Time base and protocol checks**: each frame starts with a fixed 48-byte header. The reader fills and validates the entire header before reading the payload. Reconnects, source switches, sequence gaps, dropped-block count changes, and frequency, detector, or sample-rate changes make the app rebuild its time-domain state to avoid cross-timebase false locks. The protocol carries no tuning control.
+- **Two pipes**: narrowband audio/RAW uses `SuperDecoder.v2.<PID>` (8–384 kHz); analog-TV wideband RawIQ uses `SuperDecoder.v2.<PID>.tv` (1–12 MS/s, detector `"ATV"`, frequency is the SDR center frequency).
+- **Separate deployment**: the Connector is an AnyCPU bridge DLL installed in SDR#'s plugin folder. The standalone app and both native libraries are published separately as self-contained x64, x86, and ARM64 packages for Windows.
+
+See [architecture.md](architecture.md) for process boundaries, concurrency constraints, and signal conditions, and [protocol.md](protocol.md) for the wire protocol.
+
+## Third-party components and licenses
+
+Full open-source notices, license texts, local patch records, and redistribution requirements are in [docs/open-source.md](open-source.md) and [third_party/NOTICE.txt](../third_party/NOTICE.txt).
+
+- **ft8_lib** (MIT, Copyright (c) 2018 Kārlis Goba, commit `9fec6ca39886edbf96f4f5e71edc76da5074e871`) and its bundled **KISS FFT** (BSD-3-Clause, Copyright (c) 2003-2010, Mark Borgerding) are compiled into `SuperDecoder.Ftx.dll` for FT8/FT4 decoding. Local portability and safety patches to `ft8_lib` are recorded in [third_party/ft8_lib/PATCHES.md](../third_party/ft8_lib/PATCHES.md); KISS FFT sources are unmodified.
+- Every package's `App/` folder includes `NOTICE.txt`, `licenses/ft8_lib-LICENSE.txt`, `licenses/ft8_lib-PATCHES.md`, and `licenses/kissfft-BSD-3-Clause.txt`. Do not remove these files when redistributing. `build.ps1` and `installer/Install.ps1` verify them against the source tree/manifest.
 
 ## Build
 
-Requires Windows with the .NET 8 SDK plus `clang.exe` and `lld-link.exe` on PATH for the freestanding native DLL. You can extract the .NET 8 SDK ZIP into `.local/dotnet8` with no global install or external NuGet packages.
+On Windows, install the .NET 8 SDK and `clang.exe`/`lld-link.exe` on PATH, plus Zig (project-local `.local\zig-x86_64-windows-0.14.1\zig.exe` or `zig.exe` on PATH). `build.ps1` builds the freestanding C native DSP, compiles `SuperDecoder.Ftx.dll` with Zig, builds the managed Connector and check program, runs the repository checks unless `-SkipTests` is given, then publishes the self-contained .NET 8 WinForms app and creates the packages.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-native.ps1 -Arch all
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Arch x64
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Arch x86
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Arch arm64
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Arch all
 ```
 
-The build script compiles x64, x86 and ARM64 native DLLs, builds the Release Connector and checks, publishes self-contained apps, writes `App.sha256` and `SDRSharp.SuperDecoderConnector.dll.sha256`, and packages `artifacts/SuperDecoder-Windows-{x64,x86,arm64}.zip` with `.sha256` sidecars. Optional flags are `-Arch x64|x86|arm64|all` and `-SkipTests`. To verify against Airspy VDK reference assemblies with a local .NET 10 SDK and `.local/vdk`, run the following commands.
-
-```powershell
-$env:DOTNET_ROOT = (Resolve-Path .local\dotnet).Path
-.\.local\dotnet\dotnet.exe build bridge -c Release -p:UseVDK=true
-```
+- `-Arch` accepts `x64`, `x86`, `arm64`, or `all`; the default is `all`.
+- Each architecture produces `artifacts\SuperDecoder-Windows-<arch>.zip` and a matching `.sha256` file. The package contains `App/SuperDecoder.exe`, `App/SuperDecoder.Dsp.dll`, `App/SuperDecoder.Ftx.dll`, license files, the self-contained runtime files, `Install.cmd`, `Install.ps1`, `Update.cmd`, `SDRSharp.SuperDecoderConnector.dll`, and its `.sha256`.
+- `-SkipTests` skips running the repository checks and builds only the selected architecture.
+- ARM64 is currently a working cross-build target but has not been validated on real ARM64 hardware; a successful cross-build is not the same as ARM64 hardware validation.

@@ -46,7 +46,7 @@ internal static class CardChecks
                 textSample.Save(preview+template+"-text.png",ImageFormat.Png);
             }
         }
-        check(all.Count==3,"distinct template backgrounds");
+        check(all.Count==Enum.GetValues<CardTemplate>().Length,"distinct template backgrounds");
         var textOnly = bars with { Argb=null,Width=0,Height=0,Mode=Mode.CW,Text="CQ CQ DE TEST\r\n训练信号   TEST  73" };
         using var text = new Bitmap(Cards.Save(folder,textOnly,"",CardFormat.Png,CardTemplate.Midnight));
         check(text.Height>240 && text.Height<600,"multiline text-only PNG");

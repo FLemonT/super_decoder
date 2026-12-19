@@ -12,6 +12,7 @@ public interface ISharpPlugin
 public interface ISharpControl
 {
     long Frequency { get; }
+    long CenterFrequency { get; }
     DetectorType DetectorType { get; }
     void RegisterStreamHook(object streamHook, ProcessorType processorType);
     void UnregisterStreamHook(object streamHook);

@@ -24,6 +24,15 @@ internal sealed class DecoderPanel : UserControl
         96000, 192000, 250000, 1024000, 2048000, 2400000
     };
 
+    private static readonly int[] TvSampleRatePresets =
+    {
+        1000000, 2000000, 2048000, 2400000, 3200000,
+        4000000, 6000000, 8000000, 10000000, 12000000
+    };
+
+    private const int TvMinSampleRate = 1_000_000;
+    private const int TvMaxSampleRate = 12_000_000;
+
     private readonly IReceiver _receiver;
     private readonly bool _isStandalone;
     private readonly UiSettings _settings;
@@ -35,8 +44,12 @@ internal sealed class DecoderPanel : UserControl
     private UiLanguage _lang;
     private Snapshot _latestSnapshot;
 
+    private ModeFamily _selectedFamily = ModeFamily.Auto;
     private Mode _selectedMode = Mode.Auto;
     private Quality _selectedQuality = Quality.Balanced;
+    private bool _importConfiguredForTv;
+    private InputKind _tvInputKind = InputKind.IQ8Fm;
+    private int _tvSampleRate = 8_000_000;
 
     private bool _constructed;
     private bool _suppressEvents;
@@ -84,8 +97,10 @@ internal sealed class DecoderPanel : UserControl
     private readonly ActionButton _startButton;
     private readonly ActionButton _pauseButton;
     private readonly ActionButton _resetButton;
-    private readonly Label _modeLabel;
-    private readonly ThemedComboBox _modeCombo;
+    private readonly Label _categoryLabel;
+    private readonly ThemedComboBox _categoryCombo;
+    private readonly Label _variantLabel;
+    private readonly ThemedComboBox _variantCombo;
     private readonly Label _qualityLabel;
     private readonly ThemedComboBox _qualityCombo;
 
@@ -190,19 +205,24 @@ internal sealed class DecoderPanel : UserControl
         _resetButton = new ActionButton { Kind = ButtonKind.Default };
         _resetButton.Click += OnResetClicked;
 
-        _modeLabel = CreateFieldLabel();
-        _modeCombo = new ThemedComboBox();
-        _modeCombo.SelectedIndexChanged += OnModeOrQualityChanged;
+        _categoryLabel = CreateFieldLabel();
+        _categoryCombo = new ThemedComboBox();
+        _categoryCombo.SelectedIndexChanged += OnCategoryChanged;
+
+        _variantLabel = CreateFieldLabel();
+        _variantCombo = new ThemedComboBox();
+        _variantCombo.SelectedIndexChanged += OnVariantOrQualityChanged;
 
         _qualityLabel = CreateFieldLabel();
         _qualityCombo = new ThemedComboBox();
-        _qualityCombo.SelectedIndexChanged += OnModeOrQualityChanged;
+        _qualityCombo.SelectedIndexChanged += OnVariantOrQualityChanged;
 
         _receiverCard.Controls.AddRange(new Control[]
         {
             _offlineLabel,
             _startButton, _pauseButton, _resetButton,
-            _modeLabel, _modeCombo,
+            _categoryLabel, _categoryCombo,
+            _variantLabel, _variantCombo,
             _qualityLabel, _qualityCombo
         });
 
@@ -462,6 +482,7 @@ internal sealed class DecoderPanel : UserControl
 
     private void InitializeLiveAutoBalanced()
     {
+        _selectedFamily = ModeFamily.Auto;
         _selectedMode = Mode.Auto;
         _selectedQuality = Quality.Balanced;
 
@@ -642,11 +663,16 @@ internal sealed class DecoderPanel : UserControl
         SetControlEnabled(_resetButton, !snap.Importing);
 
         SetControlEnabled(_importButton, !snap.Importing);
-        SetControlEnabled(_modeCombo, !snap.Importing);
+        SetControlEnabled(_categoryCombo, !snap.Importing);
+        SetControlEnabled(_variantCombo, !snap.Importing && UiStrings.GetFamilyModes(_selectedFamily).Length > 1);
         SetControlEnabled(_qualityCombo, !snap.Importing);
-        SetControlEnabled(_sampleRateCombo, !snap.Importing && _settings.InputKind != InputKind.Wav);
+        SetControlEnabled(_inputKindCombo, !snap.Importing);
+        SetControlEnabled(_sampleRateCombo, !snap.Importing && GetSelectedInputKind() != InputKind.Wav);
         SetControlEnabled(_cancelImportButton, snap.Importing);
-        _importCard.StatusText = snap.Importing ? UiStrings.StatusImporting(_lang) : "WAV / RAW";
+        bool isTvMode = ModeRules.IsTv(_selectedMode);
+        _importCard.StatusText = snap.Importing
+            ? UiStrings.StatusImporting(_lang)
+            : (isTvMode ? UiStrings.ImportStatusTv(_lang) : "WAV / RAW");
         _importCard.StatusColor = snap.Importing ? _theme.Accent : _theme.TextMuted;
 
         if (!_isStandalone)
@@ -690,20 +716,30 @@ internal sealed class DecoderPanel : UserControl
             SetControlEnabled(_zoomOutputButton, hasImage || hasText);
         }
 
-        // 5. Save availability strictly respects snapshot.CanSave and HTML + WAV audio needs.
-        bool canSave = CanSaveSnapshot(snap);
+        // 5. Save availability strictly respects snapshot.CanSave and excludes FT8/FT4/TV.
+        Mode activeHintMode = snap.Mode != Mode.Auto ? snap.Mode : _selectedMode;
+        bool saveBlockedByMode = ModeRules.IsTv(activeHintMode) ||
+            activeHintMode is Mode.Ft8 or Mode.Ft4 or Mode.LiveDigitalTv;
+        bool canSave = !saveBlockedByMode && CanSaveSnapshot(snap);
         bool missingAudio = canSave &&
             _settings.Format == CardFormat.HtmlWithAudio &&
             snap.Audio is not { Samples: > 0 };
         SetControlEnabled(_saveButton, canSave && !missingAudio && !_saving);
 
-        string saveTip = missingAudio ? UiStrings.TooltipSaveNoAudio(_lang) : string.Empty;
+        string saveTip = saveBlockedByMode
+            ? UiStrings.TooltipSaveDisabledForMode(_lang)
+            : (missingAudio ? UiStrings.TooltipSaveNoAudio(_lang) : string.Empty);
         SetToolTipIfChanged(_saveButton, ref _lastSaveButtonTooltip, saveTip);
 
         if (_saveFeedbackText is not null)
         {
             _saveCard.StatusText = _saveFeedbackText;
             _saveCard.StatusColor = _theme.LiveGreen;
+        }
+        else if (saveBlockedByMode)
+        {
+            _saveCard.StatusText = UiStrings.SaveDisabledForMode(_lang);
+            _saveCard.StatusColor = _theme.TextMuted;
         }
         else if (missingAudio)
         {
@@ -921,14 +957,59 @@ internal sealed class DecoderPanel : UserControl
         PerformStackLayout();
     }
 
-    private void OnModeOrQualityChanged(object? sender, EventArgs e)
+    private void OnCategoryChanged(object? sender, EventArgs e)
     {
         if (_suppressEvents)
         {
             return;
         }
 
-        if (_modeCombo.SelectedItem is not OptionItem<Mode> modeItem ||
+        if (_categoryCombo.SelectedItem is not OptionItem<ModeFamily> familyItem)
+        {
+            return;
+        }
+
+        ModeFamily nextFamily = familyItem.Value;
+        Mode nextMode = UiStrings.DefaultModeForFamily(nextFamily);
+        if (nextMode == Mode.LiveDigitalTv)
+        {
+            return;
+        }
+
+        _selectedFamily = nextFamily;
+        _suppressEvents = true;
+        try
+        {
+            PopulateVariantCombo(nextFamily, nextMode);
+            PopulateImportSelectors(ModeRules.IsTv(nextMode), modeChanged: true);
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+
+        SetControlEnabled(_variantCombo, !_latestSnapshot.Importing && UiStrings.GetFamilyModes(nextFamily).Length > 1);
+
+        if (nextMode == _selectedMode)
+        {
+            return;
+        }
+
+        _selectedMode = nextMode;
+        _saveFeedbackText = null;
+        _localError = null;
+
+        ExecuteReceiverAction(() => _receiver.SetOptions(_selectedMode, _selectedQuality));
+    }
+
+    private void OnVariantOrQualityChanged(object? sender, EventArgs e)
+    {
+        if (_suppressEvents)
+        {
+            return;
+        }
+
+        if (_variantCombo.SelectedItem is not OptionItem<Mode> modeItem ||
             _qualityCombo.SelectedItem is not OptionItem<Quality> qualityItem)
         {
             return;
@@ -947,8 +1028,23 @@ internal sealed class DecoderPanel : UserControl
         }
 
         _selectedMode = modeItem.Value;
+        _selectedFamily = UiStrings.GetModeFamily(_selectedMode);
         _selectedQuality = qualityItem.Value;
         _saveFeedbackText = null;
+
+        bool isTv = ModeRules.IsTv(_selectedMode);
+        if (isTv != _importConfiguredForTv)
+        {
+            _suppressEvents = true;
+            try
+            {
+                PopulateImportSelectors(isTv, modeChanged: true);
+            }
+            finally
+            {
+                _suppressEvents = false;
+            }
+        }
 
         ExecuteReceiverAction(() => _receiver.SetOptions(_selectedMode, _selectedQuality));
     }
@@ -1193,10 +1289,19 @@ internal sealed class DecoderPanel : UserControl
             return;
         }
 
-        if (_inputKindCombo.SelectedItem is OptionItem<InputKind> item && _settings.InputKind != item.Value)
+        if (_inputKindCombo.SelectedItem is OptionItem<InputKind> item)
         {
-            _settings.InputKind = item.Value;
-            _settings.SaveOnUserEdit();
+            if (ModeRules.IsTv(_selectedMode))
+            {
+                _tvInputKind = item.Value;
+            }
+            else if (_settings.InputKind != item.Value)
+            {
+                _settings.InputKind = item.Value;
+                _settings.SaveOnUserEdit();
+            }
+
+            SetControlEnabled(_sampleRateCombo, !_latestSnapshot.Importing && item.Value != InputKind.Wav);
         }
     }
 
@@ -1217,10 +1322,20 @@ internal sealed class DecoderPanel : UserControl
             return;
         }
 
-        if (TryParseSampleRate(_sampleRateCombo.Text, out int rate) && _settings.SampleRate != rate)
+        if (TryParseSampleRate(_sampleRateCombo.Text, out int rate))
         {
-            _settings.SampleRate = rate;
-            _settings.SaveOnUserEdit();
+            if (ModeRules.IsTv(_selectedMode))
+            {
+                if (rate is >= TvMinSampleRate and <= TvMaxSampleRate)
+                {
+                    _tvSampleRate = rate;
+                }
+            }
+            else if (_settings.SampleRate != rate)
+            {
+                _settings.SampleRate = rate;
+                _settings.SaveOnUserEdit();
+            }
         }
     }
 
@@ -1231,20 +1346,28 @@ internal sealed class DecoderPanel : UserControl
             return;
         }
 
-        InputKind kind = _inputKindCombo.SelectedItem is OptionItem<InputKind> kindItem
-            ? kindItem.Value
-            : _settings.InputKind;
+        bool isTv = ModeRules.IsTv(_selectedMode);
+        InputKind kind = GetSelectedInputKind();
+        int sampleRate;
 
-        if (!TryParseSampleRate(_sampleRateCombo.Text, out int sampleRate) ||
-            sampleRate < 8000 || sampleRate > (kind >= InputKind.IQ16Fm ? 2400000 : 384000))
+        if (isTv)
         {
-            if (kind == InputKind.Wav)
+            if (!UiStrings.IsTvInputKind(kind))
             {
-                sampleRate = _settings.SampleRate > 0 ? _settings.SampleRate : 48000;
+                _localError = UiStrings.InvalidTvInputKindError(_lang);
+                if (UpdateErrorBanner())
+                {
+                    PerformStackLayout();
+                }
+
+                _inputKindCombo.Focus();
+                return;
             }
-            else
+
+            if (!TryParseSampleRate(_sampleRateCombo.Text, out sampleRate) ||
+                sampleRate is < TvMinSampleRate or > TvMaxSampleRate)
             {
-                _localError = UiStrings.InvalidSampleRateError(_lang);
+                _localError = UiStrings.InvalidTvSampleRateError(_lang);
                 if (UpdateErrorBanner())
                 {
                     PerformStackLayout();
@@ -1254,11 +1377,34 @@ internal sealed class DecoderPanel : UserControl
                 return;
             }
         }
+        else
+        {
+            bool isIq = kind is InputKind.IQ8Fm or InputKind.IQ16Fm or InputKind.IQFloatFm or InputKind.IQ16Usb or InputKind.IQ16Lsb;
+            if (!TryParseSampleRate(_sampleRateCombo.Text, out sampleRate) ||
+                sampleRate < 8000 || sampleRate > (isIq ? 2_400_000 : 384_000))
+            {
+                if (kind == InputKind.Wav)
+                {
+                    sampleRate = _settings.SampleRate is >= 8000 and <= 2_400_000 ? _settings.SampleRate : 48000;
+                }
+                else
+                {
+                    _localError = UiStrings.InvalidSampleRateError(_lang);
+                    if (UpdateErrorBanner())
+                    {
+                        PerformStackLayout();
+                    }
+
+                    _sampleRateCombo.Focus();
+                    return;
+                }
+            }
+        }
 
         using var dlg = new OpenFileDialog
         {
             Title = UiStrings.ImportDialogTitle(_lang),
-            Filter = UiStrings.BuildFileFilter(kind, _lang),
+            Filter = UiStrings.BuildFileFilter(kind, _lang, isTv),
             CheckFileExists = true,
             RestoreDirectory = true
         };
@@ -1276,16 +1422,24 @@ internal sealed class DecoderPanel : UserControl
         }
 
         bool settingsDirty = false;
-        if (_settings.InputKind != kind)
+        if (isTv)
         {
-            _settings.InputKind = kind;
-            settingsDirty = true;
+            _tvInputKind = kind;
+            _tvSampleRate = sampleRate;
         }
-
-        if (_settings.SampleRate != sampleRate)
+        else
         {
-            _settings.SampleRate = sampleRate;
-            settingsDirty = true;
+            if (_settings.InputKind != kind)
+            {
+                _settings.InputKind = kind;
+                settingsDirty = true;
+            }
+
+            if (_settings.SampleRate != sampleRate)
+            {
+                _settings.SampleRate = sampleRate;
+                settingsDirty = true;
+            }
         }
 
         string? selectedDir = Path.GetDirectoryName(dlg.FileName);
@@ -1315,9 +1469,41 @@ internal sealed class DecoderPanel : UserControl
         }
 
         string cleaned = raw.Trim();
-        if (cleaned.EndsWith("hz", StringComparison.OrdinalIgnoreCase))
+        double multiplier = 1.0;
+
+        if (cleaned.EndsWith("ms/s", StringComparison.OrdinalIgnoreCase))
         {
-            cleaned = cleaned.Substring(0, cleaned.Length - 2).Trim();
+            cleaned = cleaned[..^4].Trim();
+            multiplier = 1_000_000.0;
+        }
+        else if (cleaned.EndsWith("mhz", StringComparison.OrdinalIgnoreCase))
+        {
+            cleaned = cleaned[..^3].Trim();
+            multiplier = 1_000_000.0;
+        }
+        else if (cleaned.EndsWith("ks/s", StringComparison.OrdinalIgnoreCase))
+        {
+            cleaned = cleaned[..^4].Trim();
+            multiplier = 1_000.0;
+        }
+        else if (cleaned.EndsWith("khz", StringComparison.OrdinalIgnoreCase))
+        {
+            cleaned = cleaned[..^3].Trim();
+            multiplier = 1_000.0;
+        }
+        else if (cleaned.EndsWith("hz", StringComparison.OrdinalIgnoreCase))
+        {
+            cleaned = cleaned[..^2].Trim();
+        }
+        else if (cleaned.EndsWith('m') || cleaned.EndsWith('M'))
+        {
+            cleaned = cleaned[..^1].Trim();
+            multiplier = 1_000_000.0;
+        }
+        else if (cleaned.EndsWith('k') || cleaned.EndsWith('K'))
+        {
+            cleaned = cleaned[..^1].Trim();
+            multiplier = 1_000.0;
         }
 
         cleaned = cleaned
@@ -1325,11 +1511,24 @@ internal sealed class DecoderPanel : UserControl
             .Replace("_", string.Empty, StringComparison.Ordinal)
             .Replace(" ", string.Empty, StringComparison.Ordinal);
 
-        if (int.TryParse(cleaned, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) &&
-            parsed is >= 100 and <= 100_000_000)
+        if (multiplier == 1.0)
         {
-            sampleRate = parsed;
-            return true;
+            if (int.TryParse(cleaned, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) &&
+                parsed is >= 100 and <= 100_000_000)
+            {
+                sampleRate = parsed;
+                return true;
+            }
+        }
+        else if (double.TryParse(cleaned, NumberStyles.Float, CultureInfo.InvariantCulture, out double scaled) &&
+                 double.IsFinite(scaled))
+        {
+            double hz = Math.Round(scaled * multiplier);
+            if (hz is >= 100.0 and <= 100_000_000.0)
+            {
+                sampleRate = (int)hz;
+                return true;
+            }
         }
 
         return false;
@@ -1350,30 +1549,37 @@ internal sealed class DecoderPanel : UserControl
             _startButton.Text = UiStrings.BtnStart(_lang);
             _pauseButton.Text = UiStrings.BtnPause(_lang);
             _resetButton.Text = UiStrings.BtnReset(_lang);
-            _modeLabel.Text = UiStrings.LabelMode(_lang);
+            _categoryLabel.Text = UiStrings.LabelCategory(_lang);
+            _variantLabel.Text = UiStrings.LabelVariant(_lang);
             _qualityLabel.Text = UiStrings.LabelQuality(_lang);
-            _toolTip.SetToolTip(_modeCombo, UiStrings.TooltipModeClears(_lang));
+            _toolTip.SetToolTip(_categoryCombo, UiStrings.TooltipCategoryClears(_lang));
+            _toolTip.SetToolTip(_variantCombo, UiStrings.TooltipVariantClears(_lang));
             _toolTip.SetToolTip(_qualityCombo, UiStrings.TooltipQualityClears(_lang));
             _offlineLabel.Text = UiStrings.OfflineNotice(_lang);
             _offlineLabel.AccessibleName = UiStrings.OfflineNotice(_lang);
             _toolTip.SetToolTip(_offlineLabel, UiStrings.TooltipOffline(_lang));
 
-            // Populate all modes EXCEPT LiveDigitalTv
-            _modeCombo.BeginUpdate();
-            _modeCombo.Items.Clear();
-            int modeIdx = 0;
-            for (int i = 0; i < UiStrings.SelectableModes.Length; i++)
+            // Populate Mode Family / Category dropdown (excludes LiveDigitalTv)
+            _selectedFamily = UiStrings.GetModeFamily(_selectedMode);
+            _categoryCombo.BeginUpdate();
+            _categoryCombo.Items.Clear();
+            int familyIdx = 0;
+            for (int i = 0; i < UiStrings.AllModeFamilies.Length; i++)
             {
-                Mode m = UiStrings.SelectableModes[i];
-                _modeCombo.Items.Add(new OptionItem<Mode>(m, UiStrings.ModeDisplayName(m, _lang)));
-                if (m == _selectedMode)
+                ModeFamily f = UiStrings.AllModeFamilies[i];
+                _categoryCombo.Items.Add(new OptionItem<ModeFamily>(f, UiStrings.FamilyDisplayName(f, _lang)));
+                if (f == _selectedFamily)
                 {
-                    modeIdx = i;
+                    familyIdx = i;
                 }
             }
 
-            _modeCombo.SelectedIndex = modeIdx;
-            _modeCombo.EndUpdate();
+            _categoryCombo.SelectedIndex = familyIdx;
+            _categoryCombo.EndUpdate();
+
+            // Populate Variant / Parameter dropdown for current family
+            PopulateVariantCombo(_selectedFamily, _selectedMode);
+            SetControlEnabled(_variantCombo, !_latestSnapshot.Importing && UiStrings.GetFamilyModes(_selectedFamily).Length > 1);
 
             // Populate Quality
             _qualityCombo.BeginUpdate();
@@ -1415,8 +1621,8 @@ internal sealed class DecoderPanel : UserControl
             _formatCombo.SelectedIndex = (int)_settings.Format;
             _templateCombo.Items.Clear();
             _templateCombo.Items.AddRange(zh
-                ? ["简白", "夜航", "野外日志"]
-                : ["Studio", "Midnight", "Field log"]);
+                ? ["简白", "夜航", "野外日志", "蓝图", "和纸", "古铜"]
+                : ["Studio", "Midnight", "Field log", "Blueprint", "Washi", "Copper"]);
             _templateCombo.SelectedIndex = (int)_settings.Template;
             _toolTip.SetToolTip(_formatCombo, zh
                 ? "WAV 保留最近 5 分钟的解码音频。PNG 仅含基本信息和解码结果。"
@@ -1442,37 +1648,14 @@ internal sealed class DecoderPanel : UserControl
 
             _toolTip.SetToolTip(_openFolderButton, UiStrings.TooltipOpenFolder(_lang, cardDir));
 
-            // Import Card — all InputKind values
+            // Import Card — mode-aware InputKind & sample rate presets
             _importCard.Title = UiStrings.SectionImport(_lang);
             _inputKindLabel.Text = UiStrings.LabelInputKind(_lang);
             _sampleRateLabel.Text = UiStrings.LabelSampleRate(_lang);
             _importButton.Text = UiStrings.BtnImportFile(_lang);
             _cancelImportButton.Text = UiStrings.BtnCancelImport(_lang);
 
-            InputKind currentKind = _inputKindCombo.SelectedItem is OptionItem<InputKind> existingKind
-                ? existingKind.Value
-                : _settings.InputKind;
-
-            _inputKindCombo.BeginUpdate();
-            _inputKindCombo.Items.Clear();
-            int kindIdx = 0;
-            for (int i = 0; i < UiStrings.AllInputKinds.Length; i++)
-            {
-                InputKind k = UiStrings.AllInputKinds[i];
-                _inputKindCombo.Items.Add(new OptionItem<InputKind>(k, UiStrings.InputKindDisplayName(k, _lang)));
-                if (k == currentKind)
-                {
-                    kindIdx = i;
-                }
-            }
-
-            _inputKindCombo.SelectedIndex = kindIdx;
-            _inputKindCombo.EndUpdate();
-
-            if (string.IsNullOrWhiteSpace(_sampleRateCombo.Text))
-            {
-                _sampleRateCombo.Text = _settings.SampleRate.ToString(CultureInfo.InvariantCulture);
-            }
+            PopulateImportSelectors(ModeRules.IsTv(_selectedMode), modeChanged: false);
 
             _scopeControl.ApplyThemeAndLanguage(_theme, _fonts, _lang);
             if (_zoomPopup is { IsDisposed: false })
@@ -1543,7 +1726,7 @@ internal sealed class DecoderPanel : UserControl
             _zoomOutputButton.ApplyTheme(_theme);
         }
 
-        Label[] labels = { _modeLabel, _qualityLabel, _inputKindLabel, _sampleRateLabel, _notesLabel, _formatLabel, _templateLabel };
+        Label[] labels = { _categoryLabel, _variantLabel, _qualityLabel, _inputKindLabel, _sampleRateLabel, _notesLabel, _formatLabel, _templateLabel };
         foreach (Label lbl in labels)
         {
             lbl.Font = _fonts.Small;
@@ -1557,7 +1740,8 @@ internal sealed class DecoderPanel : UserControl
         _offlineLabel.ForeColor = _theme.TextPrimary;
         _offlineLabel.BackColor = _theme.WarningSoft;
 
-        _modeCombo.ApplyTheme(_theme, _fonts.Body);
+        _categoryCombo.ApplyTheme(_theme, _fonts.Body);
+        _variantCombo.ApplyTheme(_theme, _fonts.Body);
         _qualityCombo.ApplyTheme(_theme, _fonts.Body);
         _formatCombo.ApplyTheme(_theme, _fonts.Body);
         _templateCombo.ApplyTheme(_theme, _fonts.Body);
@@ -1686,10 +1870,15 @@ internal sealed class DecoderPanel : UserControl
             ry += btnH + rowGap + S(1, scale);
 
             int fieldInputW = Math.Max(S(90, scale), innerW - labelColW - colGap);
-            int comboH = _modeCombo.PreferredHeight;
-            _modeLabel.SetBounds(cardPad, ry, labelColW, comboH);
-            _modeCombo.SetBounds(cardPad + labelColW + colGap, ry, fieldInputW, comboH);
-            ry += comboH + rowGap;
+            int catComboH = _categoryCombo.PreferredHeight;
+            _categoryLabel.SetBounds(cardPad, ry, labelColW, catComboH);
+            _categoryCombo.SetBounds(cardPad + labelColW + colGap, ry, fieldInputW, catComboH);
+            ry += catComboH + rowGap;
+
+            int varComboH = _variantCombo.PreferredHeight;
+            _variantLabel.SetBounds(cardPad, ry, labelColW, varComboH);
+            _variantCombo.SetBounds(cardPad + labelColW + colGap, ry, fieldInputW, varComboH);
+            ry += varComboH + rowGap;
 
             int qComboH = _qualityCombo.PreferredHeight;
             _qualityLabel.SetBounds(cardPad, ry, labelColW, qComboH);
@@ -1815,10 +2004,118 @@ internal sealed class DecoderPanel : UserControl
         }
     }
 
+    private void PopulateVariantCombo(ModeFamily family, Mode selectedMode)
+    {
+        Mode[] variants = UiStrings.GetFamilyModes(family);
+        _variantCombo.BeginUpdate();
+        _variantCombo.Items.Clear();
+        int selectedIdx = 0;
+        for (int i = 0; i < variants.Length; i++)
+        {
+            Mode m = variants[i];
+            _variantCombo.Items.Add(new OptionItem<Mode>(m, UiStrings.VariantDisplayName(m, _lang)));
+            if (m == selectedMode)
+            {
+                selectedIdx = i;
+            }
+        }
+
+        _variantCombo.SelectedIndex = selectedIdx;
+        _variantCombo.EndUpdate();
+    }
+
+    private void PopulateImportSelectors(bool isTv, bool modeChanged)
+    {
+        InputKind[] allowedKinds = isTv ? UiStrings.TvInputKinds : UiStrings.AllInputKinds;
+        InputKind targetKind;
+        if (modeChanged && isTv != _importConfiguredForTv)
+        {
+            targetKind = isTv
+                ? (UiStrings.IsTvInputKind(_tvInputKind) ? _tvInputKind : InputKind.IQ8Fm)
+                : _settings.InputKind;
+        }
+        else if (_inputKindCombo.SelectedItem is OptionItem<InputKind> existing &&
+                 (!isTv || UiStrings.IsTvInputKind(existing.Value)))
+        {
+            targetKind = existing.Value;
+        }
+        else
+        {
+            targetKind = isTv
+                ? (UiStrings.IsTvInputKind(_tvInputKind) ? _tvInputKind : InputKind.IQ8Fm)
+                : _settings.InputKind;
+        }
+
+        _inputKindCombo.BeginUpdate();
+        _inputKindCombo.Items.Clear();
+        int kindIdx = 0;
+        for (int i = 0; i < allowedKinds.Length; i++)
+        {
+            InputKind k = allowedKinds[i];
+            _inputKindCombo.Items.Add(new OptionItem<InputKind>(k, UiStrings.InputKindDisplayName(k, _lang, isTv)));
+            if (k == targetKind)
+            {
+                kindIdx = i;
+            }
+        }
+
+        _inputKindCombo.SelectedIndex = kindIdx;
+        _inputKindCombo.EndUpdate();
+
+        bool presetsChanged = _importConfiguredForTv != isTv || _sampleRateCombo.Items.Count == 0;
+        if (presetsChanged)
+        {
+            string prevText = _sampleRateCombo.Text;
+            int[] presets = isTv ? TvSampleRatePresets : SampleRatePresets;
+            _sampleRateCombo.BeginUpdate();
+            _sampleRateCombo.Items.Clear();
+            foreach (int preset in presets)
+            {
+                _sampleRateCombo.Items.Add(preset.ToString(CultureInfo.InvariantCulture));
+            }
+
+            _sampleRateCombo.EndUpdate();
+
+            if (modeChanged && isTv != _importConfiguredForTv)
+            {
+                int targetRate = isTv
+                    ? Math.Clamp(_tvSampleRate, TvMinSampleRate, TvMaxSampleRate)
+                    : (_settings.SampleRate is >= 8000 and <= 2_400_000 ? _settings.SampleRate : 48000);
+                _sampleRateCombo.Text = targetRate.ToString(CultureInfo.InvariantCulture);
+            }
+            else if (!string.IsNullOrWhiteSpace(prevText))
+            {
+                _sampleRateCombo.Text = prevText;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(_sampleRateCombo.Text))
+        {
+            int fallbackRate = isTv
+                ? Math.Clamp(_tvSampleRate, TvMinSampleRate, TvMaxSampleRate)
+                : _settings.SampleRate;
+            _sampleRateCombo.Text = fallbackRate.ToString(CultureInfo.InvariantCulture);
+        }
+
+        _importConfiguredForTv = isTv;
+        SetControlEnabled(_sampleRateCombo, !_latestSnapshot.Importing && GetSelectedInputKind() != InputKind.Wav);
+        if (!_latestSnapshot.Importing)
+        {
+            _importCard.StatusText = isTv ? UiStrings.ImportStatusTv(_lang) : "WAV / RAW";
+        }
+    }
+
+    private InputKind GetSelectedInputKind() =>
+        _inputKindCombo.SelectedItem is OptionItem<InputKind> item
+            ? item.Value
+            : (ModeRules.IsTv(_selectedMode) ? _tvInputKind : _settings.InputKind);
+
     private static bool CanSaveSnapshot(Snapshot snap) =>
-        snap.Text is not null
+        snap.Mode is not (Mode.Ft8 or Mode.Ft4 or Mode.LiveDigitalTv) &&
+        !ModeRules.IsTv(snap.Mode) &&
+        (snap.Text is not null
             ? snap.CanSave
-            : (snap.Mode is not (Mode.LiveDigitalTv or Mode.Auto) && snap.Argb is not null);
+            : (snap.Mode is not (Mode.Auto or Mode.SstvAuto or Mode.FaxAuto or Mode.RttyAuto or Mode.BpskAuto) && snap.Argb is not null));
 
     private bool IsBridgeOffline(Snapshot snap) =>
         _receiver is StudioSession studio && !studio.Connected && !snap.Importing;

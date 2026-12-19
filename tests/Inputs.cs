@@ -89,10 +89,43 @@ internal sealed class Inputs : IDecoder
             if (preview!=null) view.Save(preview+size.Width+".png",System.Drawing.Imaging.ImageFormat.Png);
             var viewport=(Panel)control.Controls[0];
             var boxes=Descendants(control).OfType<ComboBox>().Where(c=>c.DropDownStyle==ComboBoxStyle.DropDownList).ToArray();
-            check(boxes.Length==5 && boxes.All(c=>c.SelectedIndex>=0 && c.Text.Length>0),
+            check(boxes.Length==6 && boxes.All(c=>c.SelectedIndex>=0 && c.Text.Length>0),
                 $"panel selectors {size.Width} " + string.Join(" / ",boxes.Select(c=>c.Text)));
             check(!viewport.HorizontalScroll.Visible,$"panel {size.Width}, client {viewport.ClientSize.Width}, content {viewport.Controls[0].Width}");
         }
+
+        var selectors=Descendants(control).OfType<ComboBox>().Where(c=>c.DropDownStyle==ComboBoxStyle.DropDownList).ToArray();
+        var rateBox=Descendants(control).OfType<ComboBox>().First(c=>c.DropDownStyle==ComboBoxStyle.DropDown);
+        var categoryBox=selectors[0];
+        var variantBox=selectors[1];
+        var inputKindBox=selectors[5];
+
+        categoryBox.SelectedIndex=Array.IndexOf(UiStrings.AllModeFamilies,ModeFamily.Sstv);
+        Application.DoEvents();
+        bool sstvOk=variantBox.Items.Count==UiStrings.GetFamilyModes(ModeFamily.Sstv).Length &&
+            variantBox.SelectedIndex==0 && variantBox.Enabled && variantBox.Text.Length>0;
+
+        categoryBox.SelectedIndex=Array.IndexOf(UiStrings.AllModeFamilies,ModeFamily.RadioFax);
+        Application.DoEvents();
+        bool faxOk=variantBox.Items.Count==5 && variantBox.SelectedIndex==0 && variantBox.Enabled && variantBox.Text.Length>0;
+
+        categoryBox.SelectedIndex=Array.IndexOf(UiStrings.AllModeFamilies,ModeFamily.AnalogTv);
+        Application.DoEvents();
+        bool tvOk=variantBox.Items.Count==3 && variantBox.SelectedIndex==0 && variantBox.Enabled &&
+            inputKindBox.Items.Count==UiStrings.TvInputKinds.Length && inputKindBox.SelectedIndex>=0 && inputKindBox.Text.Length>0 &&
+            rateBox.Enabled && int.TryParse(rateBox.Text,out int tvRate) && tvRate is >= 1_000_000 and <= 12_000_000;
+
+        categoryBox.SelectedIndex=Array.IndexOf(UiStrings.AllModeFamilies,ModeFamily.Ft8);
+        Application.DoEvents();
+        bool ft8Ok=variantBox.Items.Count==1 && variantBox.SelectedIndex==0 && variantBox.Text.Length>0 &&
+            inputKindBox.Items.Count==UiStrings.AllInputKinds.Length;
+
+        categoryBox.SelectedIndex=0;
+        Application.DoEvents();
+        bool autoOk=variantBox.Items.Count==1 && variantBox.SelectedIndex==0 && variantBox.Text.Length>0;
+
+        check(sstvOk && faxOk && tvOk && ft8Ok && autoOk,
+            $"panel category switching sstv={sstvOk} fax={faxOk} tv={tvOk} ft8={ft8Ok} auto={autoOk}");
     }
 
     static IEnumerable<Control> Descendants(Control root)

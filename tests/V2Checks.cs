@@ -50,7 +50,40 @@ internal static class V2Checks
             check(SpinWait.SpinUntil(()=>server.Connected,4000),"reconnect to same server");
             Send(server);
             check(SpinWait.SpinUntil(()=>app.Read().Text.Contains("HELLO"),3000),"decode after reconnect");
+
+            app.SetOptions(Mode.CW, Quality.Balanced);
+            server.SetTuning(14025000, "CW");
+            for (int i = 0; i < 12; i++) { server.Offer(block, 48000); Thread.Sleep(8); }
+            bool cwSwitched = SpinWait.SpinUntil(() =>
+            {
+                Snapshot s = app.Read();
+                return s.Frequency == 14025000 && s.Detector == "CW" && s.Text.Length == 0;
+            }, 2500);
+            check(cwSwitched, "CW 会话切换与元数据就绪 / CW session switch and metadata processed");
+
+            var cwSrc = new Signals(noise: 0.03, rate: 48000);
+            cwSrc.Morse(700, 18);
+            SendAudio(server, cwSrc.Samples(), 48000, 0.005f);
+            bool cwDecoded = SpinWait.SpinUntil(() =>
+            {
+                Snapshot s = app.Read();
+                Diagnostics d = app.Inspect();
+                return s.Mode == Mode.CW &&
+                       s.Text.Contains("SOS", StringComparison.Ordinal) &&
+                       s.CanSave &&
+                       d.TrackedMode == Mode.CW &&
+                       d.PitchHz > 0;
+            }, 5000);
+            Snapshot cwSnap = app.Read();
+            Diagnostics cwDiag = app.Inspect();
+            check(cwDecoded && cwSnap.Frequency == 14025000 && cwSnap.Detector == "CW",
+                $"桥接低增益键控 CW 实时解码 / Bridge low-gain keyed CW live decode ({cwSnap.Mode} {cwSnap.Frequency} Hz {cwSnap.Detector}, canSave={cwSnap.CanSave}, text={cwSnap.Text.Trim()})");
+            check(cwDiag.TrackedMode == Mode.CW && cwDiag.Locked &&
+                  cwDiag.PitchHz is >= 620.0 and <= 760.0 &&
+                  cwDiag.Wpm is >= 13.0 and <= 23.0,
+                $"桥接低增益 CW 遥测合理 / Bridge low-gain CW telemetry sensible (mode={cwDiag.TrackedMode}, locked={cwDiag.Locked}, pitch={cwDiag.PitchHz:F0} Hz, wpm={cwDiag.Wpm:F1})");
         }
+        TvBridgeChecks(check);
         CheckCrossProcess(check);
         Advanced(check);
         TuningChecks(check);
@@ -91,16 +124,131 @@ internal static class V2Checks
     {
         var src=new Signals(rate:48000);
         src.Rtty(45.4545);
-        var audio=src.Samples();
+        SendAudio(server, src.Samples(), 48000, 1f);
+    }
+
+    private static void SendAudio(BridgeServer server, ReadOnlySpan<float> audio, int rate, float gain)
+    {
         var frame=new float[3840];
         for(int pos=0;pos<audio.Length;)
         {
             int n=Math.Min(frame.Length/2,audio.Length-pos);
-            for (int k=0;k<n;k++) frame[2*k]=frame[2*k+1]=audio[pos+k];
-            server.Offer(frame.AsSpan(0,n*2),48000);
+            for (int k=0;k<n;k++)
+            {
+                float sample=audio[pos+k]*gain;
+                frame[2*k]=sample;
+                frame[2*k+1]=sample;
+            }
+            server.Offer(frame.AsSpan(0,n*2),rate);
             pos+=n;
             Thread.Sleep(6);
         }
+    }
+
+    private static void TvBridgeChecks(Action<bool,string> check)
+    {
+        const int tvRate = 2_000_000;
+        const int framesPerChunk = BridgeProtocol.MaxFrames;
+        const long tvCenterHz = 434_000_000L;
+        const long audioRecoveryHz = 14_080_000L;
+
+        using var audioServer = new BridgeServer();
+        using var tvServer = new BridgeServer(true);
+        using var app = new StudioSession();
+
+        audioServer.SetTuning(audioRecoveryHz, "USB");
+        tvServer.SetTuning(tvCenterHz, BridgeProtocol.TvDetector);
+
+        app.Connect(Pid);
+        check(SpinWait.SpinUntil(() => audioServer.Connected && app.Connected, 5000),
+            $"TV 模式切换前音频桥接已连接 / Audio bridge connected before TV switch ({app.ConnectionError ?? "ok"})");
+
+        app.SetOptions(Mode.Tv625, Quality.Eco);
+        var audioProbe = new float[960];
+        for (int j = 0; j < 20 && audioServer.Connected; j++)
+        {
+            audioServer.Offer(audioProbe, 48000);
+            Thread.Sleep(25);
+        }
+
+        bool tvConnected = SpinWait.SpinUntil(() => tvServer.Connected && app.Connected, 5000);
+        check(tvConnected,
+            $"TV 原始桥接服务端直连成功 / Raw TV BridgeServer(true) connected ({app.ConnectionError ?? "ok"})");
+
+        var iq = new float[framesPerChunk * 2];
+        var rng = new Random(625);
+        double phase = 0.0;
+        const double toneInc = 2.0 * Math.PI * 15_625.0 / tvRate;
+        bool tvProduced = false;
+        var watch = Stopwatch.StartNew();
+        for (int chunk = 0; tvConnected && watch.ElapsedMilliseconds < 8000; chunk++)
+        {
+            for (int i = 0; i < framesPerChunk; i++)
+            {
+                double env = 0.55 + 0.35 * Math.Sin(phase);
+                double noiseI = (rng.NextDouble() * 2.0 - 1.0) * 0.06;
+                double noiseQ = (rng.NextDouble() * 2.0 - 1.0) * 0.06;
+                iq[2 * i] = (float)(env * Math.Cos(phase * 3.0) + noiseI);
+                iq[2 * i + 1] = (float)(env * Math.Sin(phase * 3.0) + noiseQ);
+                phase += toneInc;
+                if (phase > 2.0 * Math.PI) phase -= 2.0 * Math.PI;
+            }
+
+            tvServer.Offer(iq, tvRate);
+            if ((chunk & 3) == 3)
+            {
+                Thread.Sleep(2);
+                Snapshot candidate = app.Read();
+                if (candidate.Argb is { Length: > 0 } &&
+                    candidate.Width > 0 &&
+                    candidate.Height > 0 &&
+                    candidate.Argb.Length >= candidate.Width * candidate.Height &&
+                    ModeRules.IsTv(candidate.Mode) &&
+                    candidate.Frequency == tvCenterHz)
+                {
+                    tvProduced = true;
+                    break;
+                }
+            }
+        }
+
+        Snapshot tvFrame = app.Read();
+        bool validTvFrame = tvProduced &&
+            tvFrame.Argb is { Length: > 0 } &&
+            tvFrame.Width > 0 &&
+            tvFrame.Height > 0 &&
+            tvFrame.Argb.Length >= tvFrame.Width * tvFrame.Height &&
+            ModeRules.IsTv(tvFrame.Mode) &&
+            !tvFrame.CanSave;
+        check(validTvFrame,
+            $"TV 桥接服务端实时产出有效图像帧 / Raw TV BridgeServer(true) produced valid frame ({tvFrame.Mode} {tvFrame.Width}x{tvFrame.Height}, canSave={tvFrame.CanSave})");
+        check(tvFrame.Frequency == tvCenterHz && tvFrame.Detector == BridgeProtocol.TvDetector,
+            $"TV 桥接服务端帧携带中心频率与检波器 / Raw TV BridgeServer(true) frame metadata ({tvFrame.Frequency} Hz {tvFrame.Detector})");
+
+        app.SetOptions(Mode.Auto, Quality.Balanced);
+        for (int j = 0; j < 20 && tvServer.Connected; j++)
+        {
+            tvServer.Offer(iq.AsSpan(0, 512), tvRate);
+            Thread.Sleep(25);
+        }
+
+        bool audioReconnected = SpinWait.SpinUntil(() => audioServer.Connected && app.Connected, 5000);
+        check(audioReconnected,
+            $"退出 TV 模式后恢复音频桥接连接 / Audio bridge reconnected after leaving TV ({app.ConnectionError ?? "ok"})");
+
+        audioServer.SetTuning(audioRecoveryHz, "USB");
+        Send(audioServer);
+        bool audioRecovered = SpinWait.SpinUntil(() =>
+        {
+            Snapshot s = app.Read();
+            return s.Frequency == audioRecoveryHz &&
+                   s.Detector == "USB" &&
+                   s.Text.Contains("HELLO", StringComparison.Ordinal) &&
+                   s.CanSave;
+        }, 5000);
+        Snapshot recovered = app.Read();
+        check(audioRecovered,
+            $"退出 TV 模式后恢复正常音频解码 / Normal audio decoding recovered after TV ({recovered.Mode} {recovered.Frequency} Hz {recovered.Detector}, canSave={recovered.CanSave}, text={recovered.Text.Trim()})");
     }
 
     internal static int Feed()

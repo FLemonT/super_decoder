@@ -273,24 +273,26 @@ internal static partial class Cards
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         if (!Enum.IsDefined(format) || !Enum.IsDefined(template))
-            throw new ArgumentException("Unsupported card settings.");
+            throw new ArgumentException("不支持的卡片设置 / Unsupported card settings.");
         ArgumentNullException.ThrowIfNull(snapshot);
 
-        if (snapshot.Mode is Mode.Auto or Mode.LiveDigitalTv || !Enum.IsDefined(snapshot.Mode))
+        bool isImageMode = ModeRules.IsImageCardMode(snapshot.Mode);
+        bool isTextMode = ModeRules.IsTextCardMode(snapshot.Mode);
+        if (!isImageMode && !isTextMode)
         {
-            throw new InvalidOperationException($"Mode '{snapshot.Mode}' cannot be exported as a reception card.");
+            throw new InvalidOperationException($"模式 {snapshot.Mode} 不支持保存为接收卡片 / Mode '{snapshot.Mode}' cannot be exported as a reception card.");
         }
 
-        bool hasText = !string.IsNullOrEmpty(snapshot.Text);
-        bool hasImage = snapshot.Argb is not null;
-        if (!hasText && !hasImage)
+        if (isImageMode)
         {
-            throw new InvalidOperationException("Cannot save an empty reception card without decoded text or image data.");
+            if (snapshot.Argb is null)
+                throw new InvalidOperationException("没有可保存的解码图像 / Cannot save a reception card without decoded image data.");
+            if (!snapshot.HasValidImage)
+                throw new InvalidOperationException("解码图像尺寸或像素缓冲区无效 / Snapshot image dimensions or ARGB pixel buffer length are invalid.");
         }
-
-        if (hasImage && (snapshot.Width <= 0 || snapshot.Height <= 0 || snapshot.Argb!.LongLength < (long)snapshot.Width * snapshot.Height))
+        else if (string.IsNullOrWhiteSpace(snapshot.Text))
         {
-            throw new InvalidOperationException("Snapshot image dimensions or ARGB pixel buffer length are invalid.");
+            throw new InvalidOperationException("没有可保存的解码文本 / Cannot save a reception card without decoded text.");
         }
 
         if (format == CardFormat.HtmlWithAudio && snapshot.Audio is not { Samples: > 0 })
@@ -322,7 +324,7 @@ internal static partial class Cards
                     Directory.CreateDirectory(stage);
                     snapshot.Audio!.WriteWave(Path.Combine(stage, "audio.wav"));
                 }
-                string? png = hasImage ? EncodePngBase64(snapshot) : null;
+                string? png = isImageMode ? EncodePngBase64(snapshot) : null;
                 string html = BuildHtml(snapshot, notes ?? "", now, png, template, bundle);
                 using var output = new FileStream(bundle ? Path.Combine(stage, "index.html") : stage,
                     FileMode.CreateNew, FileAccess.Write, FileShare.None);

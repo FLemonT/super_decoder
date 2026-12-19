@@ -227,13 +227,13 @@ internal sealed class FaxDecoder : IDecoder
             _holdoverLines);
     }
 
-    public FaxDecoder(Mode mode, Quality quality, ISink sink, Tuning? tuning = null, Telemetry? telemetry = null)
+    public FaxDecoder(Mode mode, Quality quality, ISink sink, Tuning? tuning = null, Telemetry? metrics = null)
     {
         _requestedMode = mode;
         _quality = quality;
         _sink = sink;
         _tuning = tuning ?? new Tuning();
-        _telemetry = telemetry;
+        _telemetry = metrics;
         _alignment = _tuning.Alignment;
         _clockPpm = Math.Clamp(double.IsFinite(_tuning.ClockPpm) ? _tuning.ClockPpm : 0.0, -6000.0, 6000.0);
         _loopGain = Math.Clamp(double.IsFinite(_tuning.LoopGain) ? _tuning.LoopGain : 1.0, 0.1, 2.0);
@@ -1663,7 +1663,7 @@ internal sealed class FaxDecoder : IDecoder
             _readCursor += _samplesPerLine;
 
             // In Manual headerless mode, check once after 8 lines if an unmistakable unique dead-sector margin sits mid-screen.
-            if (!_isAuto && !_phasedThisPage && !_manualMarginChecked && _pageLinesEmitted == 8)
+            if (!_isAuto && _headerlessEnabled && !_phasedThisPage && !_manualMarginChecked && _pageLinesEmitted == 8)
             {
                 _manualMarginChecked = true;
                 TryAlignManualHeaderlessMargin();
@@ -1673,6 +1673,10 @@ internal sealed class FaxDecoder : IDecoder
 
     private void TryAlignManualHeaderlessMargin()
     {
+        if (!_headerlessEnabled)
+        {
+            return;
+        }
         int nomBins = (int)Math.Round(_nominalSamplesPerLine / BinDecimation);
         int windowBins = 8 * nomBins;
         if (_binCount < windowBins + 4)
@@ -1910,10 +1914,10 @@ internal sealed class FaxDecoder : IDecoder
                     v = Math.Clamp(v, 0f, 1f);
 
                     // Anti-tear vertical repair ONLY on genuine RF carrier-null dropout pixels (zero effect on normal signals).
-                    if (hasDrop && _antiTearEnabled)
+                    if (hasDrop)
                     {
                         dropoutPixels++;
-                        if (_hasPrevCleanLine)
+                        if (_antiTearEnabled && _hasPrevCleanLine)
                         {
                             float blend = _quality == Quality.Detail ? 0.65f : 0.45f;
                             v = (1.0f - blend) * v + blend * _prevCleanLine[x];

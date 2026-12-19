@@ -1,303 +1,296 @@
 using System.Diagnostics;
+using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Globalization;
 using System.Windows.Forms;
 
 namespace SuperDecoder;
 
 /// <summary>
-/// Standalone Super Decoder desktop console. Hosts the shared DecoderPanel on the
-/// left and the large decoded-output viewer plus live signal diagnostics on the right.
+/// Standalone high-contrast SDR operator dashboard. Hosts the existing DecoderPanel as a
+/// sidebar and adds a large image/text viewer, diagnostics, live spectrum/waterfall,
+/// telemetry, SDR# connection controls, archive and update entries around one StudioSession.
 /// </summary>
 internal sealed class StudioForm : Form
 {
-    private readonly StudioSession _session = new();
+    private readonly IReceiver _receiver;
+    private readonly StudioSession? _session;
+    private readonly bool _ownsSession;
     private readonly DecoderPanel _panel;
-    private readonly LiveViewerControl _viewer;
-    private readonly DiagnosticsPanel _diagnosticsPanel;
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 125 };
-    private readonly ToolTip _toolTip = new() { InitialDelay = 350, ReshowDelay = 150, AutoPopDelay = 12000 };
     private readonly UiTheme _theme;
     private readonly UiFontSet _fonts;
-    private readonly TableLayoutPanel _root;
-    private readonly TableLayoutPanel _rightStack;
-    private readonly Panel _topBar;
-    private readonly Label _titleLabel = new();
-    private readonly StatusPill _statusPill = new();
-    private readonly ActionButton _openWavButton = new() { Kind = ButtonKind.Primary };
-    private readonly ActionButton _sourceButton = new() { Kind = ButtonKind.Default };
-    private readonly ActionButton _updateButton = new() { Kind = ButtonKind.Subtle };
-    private readonly ActionButton _settingsButton = new() { Kind = ButtonKind.Default };
+    private readonly Font _brandFont;
+    private readonly Font _brandSubFont;
+    private readonly ToolTip _toolTip = new() { InitialDelay = 350, ReshowDelay = 150, AutoPopDelay = 12000 };
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 100 };
     private readonly TuningChangeMonitor _tuningMonitor = new();
 
-    private UiLanguage _lang;
-    private Tuning _tuning;
-    private Snapshot _lastSnapshot = SignalScopeControl.CreateEmptySnapshot();
-    private string _lastStatus = string.Empty;
-    private Color _lastStatusDot = Color.Empty;
-    private string _statusOverride = string.Empty;
-    private Color _statusOverrideDot = Color.Empty;
-    private long _statusOverrideUntil;
-    private int _diagnosticsTick;
-    private long _lastCleanupTick;
-    private bool _prompting;
-    private bool _checkingUpdates;
-    private bool _layoutReady;
+    private readonly Panel _panelHost;
+    private readonly StudioHeader _header;
+    private readonly StudioBanner _banner;
+    private readonly ThemedComboBox _processCombo = new();
+    private readonly ActionButton _refreshButton;
+    private readonly ActionButton _connectButton;
+    private readonly ActionButton _disconnectButton;
+    private readonly ActionButton _archiveButton;
+    private readonly ActionButton _updateButton;
+    private readonly ActionButton _advancedButton;
+    private readonly LiveViewerControl _viewer;
+    private readonly DiagnosticsPanel _diagnosticsPanel;
+    private readonly TelemetryBoardControl _telemetry;
+    private readonly SpectrumWaterfallControl _spectrum;
 
-    public StudioForm(int? sourcePid)
-        : this(sourcePid, null)
+    private UiLanguage _lang = UiLanguage.En;
+    private Tuning _tuning = new();
+    private bool _constructed;
+    private bool _inLayout;
+    private bool _updatingSource;
+    private bool _timerTick;
+    private bool _checkingUpdates;
+    private bool _promptingTuningChange;
+
+    private bool _lastConnected;
+    private int _lastPid;
+    private string? _lastConnErr;
+    private string? _localError;
+    private string? _inspectError;
+
+    public StudioForm(int sourcePid = 0)
+        : this(null, null, sourcePid)
     {
     }
 
-    internal StudioForm(int? sourcePid, UiLanguage? previewLanguage)
+    internal StudioForm(int? sourcePid)
+        : this(null, null, sourcePid ?? 0)
     {
-        _lastCleanupTick = Environment.TickCount64;
-        if (previewLanguage == null) ScheduleTemporaryCleanup();
+    }
 
+    internal StudioForm(IReceiver? receiver, UiLanguage? language = null, int sourcePid = 0)
+    {
         _theme = StudioUi.CreateDarkTheme();
         _fonts = new UiFontSet(Font);
-        _tuning = StudioSettingsStore.LoadOrDefault();
-        _session.Apply(_tuning);
+        _brandFont = StudioUi.CreateFont("Segoe UI", 14f, FontStyle.Bold);
+        _brandSubFont = StudioUi.CreateFont("Segoe UI", 8.25f, FontStyle.Regular);
 
-        if (sourcePid is int pid)
-        {
-            _session.Connect(pid);
-        }
-
-        _lang = previewLanguage
-            ?? UiSettings.LoadOrDefault().PreferredLanguage
-            ?? UiStrings.DetectDefaultLanguage();
-
-        Text = "Super Decoder";
+        AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = _theme.BaseBack;
         ForeColor = _theme.TextPrimary;
-        Font = _fonts.Body;
-        AutoScaleMode = AutoScaleMode.Dpi;
-        StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(760, 540);
-        Size = new Size(1280, 860);
+        Text = "Super Decoder Studio";
+        StartPosition = FormStartPosition.Manual;
+        ShowIcon = false;
         KeyPreview = true;
-        AllowDrop = true;
+        DoubleBuffered = true;
+        MinimumSize = new Size(960, 600);
+        Size = new Size(1400, 880);
 
-        _root = new TableLayoutPanel
+        _tuning = StudioSettingsStore.LoadOrDefault();
+
+        StudioSession? ownedSession = null;
+        if (receiver is null)
         {
-            Dock = DockStyle.Fill,
-            ColumnCount = 2,
-            RowCount = 2,
-            BackColor = _theme.BaseBack,
-            Margin = Padding.Empty,
-            Padding = Padding.Empty
-        };
-        _root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 360f));
-        _root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        _root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48f));
-        _root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-
-        Color topBack = StudioUi.TopBarBack(_theme);
-        _topBar = new Panel
+            ownedSession = new StudioSession();
+            _receiver = ownedSession;
+        }
+        else
         {
-            Dock = DockStyle.Fill,
-            BackColor = topBack,
-            Margin = Padding.Empty
-        };
-        _topBar.Paint += (_, e) =>
-        {
-            float s = DeviceDpi / 96f;
-            using var accentBar = new SolidBrush(_theme.Accent);
-            e.Graphics.FillRectangle(accentBar, 0, 0, Math.Max(3, StudioUi.S(3, s)), _topBar.Height);
-            using var pen = new Pen(StudioUi.ElevatedBorder(_theme), 1f);
-            e.Graphics.DrawLine(pen, 0, _topBar.Height - 1, _topBar.Width, _topBar.Height - 1);
-        };
-
-        _titleLabel.AutoSize = false;
-        _titleLabel.BackColor = Color.Transparent;
-        _titleLabel.ForeColor = _theme.TextPrimary;
-        _titleLabel.Font = _fonts.Title;
-        _titleLabel.TextAlign = ContentAlignment.MiddleLeft;
-        _titleLabel.AutoEllipsis = true;
-        _titleLabel.UseMnemonic = false;
-
-        _statusPill.ApplyTheme(_theme, _fonts.SmallBold, topBack);
-
-        foreach (ActionButton btn in new[] { _openWavButton, _sourceButton, _updateButton, _settingsButton })
-        {
-            btn.ApplyTheme(_theme);
-            btn.BackColor = topBack;
-            btn.Font = _fonts.SmallBold;
+            _receiver = receiver;
         }
 
-        _openWavButton.Click += (_, _) => PromptOpenWave();
-        _sourceButton.Click += (_, _) => ShowSourceMenu();
-        _updateButton.Click += (_, _) => OnCheckUpdatesClicked();
-        _settingsButton.Click += (_, _) => OpenAdvancedSettings();
+        _session = _receiver as StudioSession;
+        _ownsSession = ownedSession is not null;
 
-        _topBar.Controls.AddRange(new Control[]
+        if (ownedSession is not null)
         {
-            _titleLabel,
-            _statusPill,
-            _openWavButton,
-            _sourceButton,
-            _updateButton,
-            _settingsButton
-        });
-        _topBar.Resize += (_, _) => LayoutTopBar();
+            try
+            {
+                ownedSession.Apply(_tuning);
+            }
+            catch (Exception ex)
+            {
+                _localError = ex.Message;
+            }
 
-        _panel = new DecoderPanel(_session, _lang)
-        {
-            Dock = DockStyle.Fill,
-            Margin = Padding.Empty
-        };
-        _panel.LanguageChanged += OnLanguageChanged;
+            if (sourcePid > 0)
+            {
+                try
+                {
+                    ownedSession.Connect(sourcePid);
+                }
+                catch (Exception ex)
+                {
+                    _localError = ex.Message;
+                }
+            }
+        }
 
-        _rightStack = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 2,
-            BackColor = _theme.BaseBack,
-            Margin = Padding.Empty,
-            Padding = new Padding(1, 0, 0, 0)
-        };
-        _rightStack.Paint += (_, e) =>
-        {
-            using var pen = new Pen(_theme.CardBorder, 1f);
-            e.Graphics.DrawLine(pen, 0, 0, 0, _rightStack.Height);
-        };
-        _rightStack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        _rightStack.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        _rightStack.RowStyles.Add(new RowStyle(SizeType.Absolute, 224f));
+        SuspendLayout();
 
-        var viewerHost = new Panel
+        _panelHost = new Panel { BackColor = _theme.BaseBack };
+        _panel = new DecoderPanel(_receiver, language)
         {
             Dock = DockStyle.Fill,
             BackColor = _theme.BaseBack,
-            Padding = new Padding(10, 10, 10, 8)
+            ForeColor = _theme.TextPrimary
         };
-        _viewer = new LiveViewerControl(_theme, _fonts, _lang)
-        {
-            Dock = DockStyle.Fill
-        };
-        viewerHost.Controls.Add(_viewer);
+        _lang = _panel.Language;
+        _panel.LanguageChanged += OnSidebarLanguageChanged;
+        _panelHost.Controls.Add(_panel);
 
-        var diagnosticsHost = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = _theme.BaseBack,
-            Padding = new Padding(10, 0, 10, 10)
-        };
-        _diagnosticsPanel = new DiagnosticsPanel
-        {
-            Dock = DockStyle.Fill
-        };
+        _header = new StudioHeader(_theme, _fonts, _brandFont, _brandSubFont);
+        _banner = new StudioBanner(_theme, _fonts) { Visible = false };
+
+        _viewer = new LiveViewerControl(_theme, _fonts, _lang);
+        _viewer.SetQuickCropEnabled(_tuning.QuickCrop);
+        _viewer.QuickCropRequested += OnQuickCropRequested;
+        _viewer.QuickAlignRequested += OnQuickAlignRequested;
+
+        _diagnosticsPanel = new DiagnosticsPanel();
         _diagnosticsPanel.ApplyThemeAndLanguage(_theme, _fonts, _lang);
-        diagnosticsHost.Controls.Add(_diagnosticsPanel);
 
-        _rightStack.Controls.Add(viewerHost, 0, 0);
-        _rightStack.Controls.Add(diagnosticsHost, 0, 1);
+        _telemetry = new TelemetryBoardControl(_theme, _fonts);
+        _telemetry.SetLanguage(_lang);
 
-        _root.Controls.Add(_topBar, 0, 0);
-        _root.SetColumnSpan(_topBar, 2);
-        _root.Controls.Add(_panel, 0, 1);
-        _root.Controls.Add(_rightStack, 1, 1);
-        Controls.Add(_root);
+        _spectrum = new SpectrumWaterfallControl(_theme, _fonts);
+        _spectrum.SetLanguage(_lang);
 
-        AttachWaveDropHandlers(this, recursive: false);
-        AttachWaveDropHandlers(_topBar, recursive: true);
-        AttachWaveDropHandlers(_rightStack, recursive: true);
+        _processCombo.MaxDropDownItems = 12;
+        _processCombo.ApplyTheme(_theme, _fonts.Body);
+        _processCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_updatingSource)
+            {
+                UpdateConnectionVisuals();
+            }
+        };
 
-        _layoutReady = true;
-        UpdateTexts();
-        ApplyResponsiveLayout();
-        RefreshStatusIndicator();
+        _refreshButton = CreateHeaderButton(ButtonKind.Default);
+        _connectButton = CreateHeaderButton(ButtonKind.Primary);
+        _disconnectButton = CreateHeaderButton(ButtonKind.Default);
+        _archiveButton = CreateHeaderButton(ButtonKind.Default);
+        _updateButton = CreateHeaderButton(ButtonKind.Default);
+        _advancedButton = CreateHeaderButton(ButtonKind.Default);
 
-        _timer.Tick += (_, _) => OnTimerTick();
+        _refreshButton.Click += (_, _) => RefreshProcessList(0);
+        _connectButton.Click += OnConnectClicked;
+        _disconnectButton.Click += OnDisconnectClicked;
+        _archiveButton.Click += OnArchiveClicked;
+        _updateButton.Click += OnUpdateClicked;
+        _advancedButton.Click += OnAdvancedClicked;
+
+        _header.Controls.AddRange(new Control[]
+        {
+            _processCombo,
+            _refreshButton, _connectButton, _disconnectButton,
+            _archiveButton, _updateButton, _advancedButton
+        });
+
+        Controls.AddRange(new Control[]
+        {
+            _spectrum, _telemetry, _diagnosticsPanel, _viewer, _panelHost, _banner, _header
+        });
+
+        AttachDropHandlers(this);
+
+        ResumeLayout(false);
+
+        _constructed = true;
+        ApplyLanguage();
+        PollSessionState(force: true);
+        RefreshProcessList(sourcePid > 0 ? sourcePid : (_lastConnected ? _lastPid : 0));
+        LayoutDashboard();
+
+        _timer.Tick += OnTimerTick;
         _timer.Start();
-        FormClosing += (_, _) => _timer.Stop();
     }
 
     /// <summary>
-    /// Opens a local WAV file into the receiver session (used by startup arguments, file dialog and drag-and-drop).
+    /// Starts a one-shot WAV import on the shared session (command-line argument or drag-and-drop).
     /// </summary>
-    public void OpenWave(string path)
+    internal void OpenWave(string path)
     {
-        if (IsDisposed || Disposing || string.IsNullOrWhiteSpace(path))
+        if (string.IsNullOrWhiteSpace(path))
         {
             return;
         }
 
-        string trimmed = path.Trim().Trim('"');
-        if (!File.Exists(trimmed))
-        {
-            ShowStatusOverride(
-                UiStrings.Pick(_lang, "WAV file not found: ", "未找到 WAV 文件：") + Path.GetFileName(trimmed),
-                _theme.WarningAmber,
-                5000);
-            return;
-        }
-
+        _localError = null;
         try
         {
-            _tuningMonitor.Reset();
-            _session.Import(trimmed, InputKind.Wav, 48000);
-            ShowStatusOverride(
-                UiStrings.Pick(_lang, "Opening WAV: ", "正在打开 WAV：") + Path.GetFileName(trimmed),
-                _theme.Accent,
-                3500);
+            _receiver.Import(path, InputKind.Wav, 0);
         }
         catch (Exception ex)
         {
-            ShowStatusOverride(
-                UiStrings.Pick(_lang, "Open WAV failed: ", "打开 WAV 失败：") + ex.Message,
-                _theme.DangerRed,
-                5000);
+            _localError = ex.Message;
+        }
+
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        PollSessionState(force: true);
+        if (IsHandleCreated && !_timerTick)
+        {
+            OnTimerTick(this, EventArgs.Empty);
         }
     }
+
+    internal void OpenWav(string path) => OpenWave(path);
 
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
+
         float s = DeviceDpi / 96f;
         Rectangle wa = Screen.FromControl(this).WorkingArea;
-        MinimumSize = new Size(
-            Math.Min(StudioUi.S(760, s), Math.Max(640, wa.Width)),
-            Math.Min(StudioUi.S(540, s), Math.Max(480, wa.Height)));
+        int minW = Math.Min(S(1000, s), Math.Max(640, wa.Width));
+        int minH = Math.Min(S(640, s), Math.Max(480, wa.Height));
+        MinimumSize = new Size(minW, minH);
 
-        if (Width > wa.Width || Height > wa.Height)
-        {
-            Size = new Size(
-                Math.Max(MinimumSize.Width, Math.Min(Width, wa.Width)),
-                Math.Max(MinimumSize.Height, Math.Min(Height, wa.Height)));
-        }
+        int wantW = Math.Min(S(1440, s), Math.Max(640, wa.Width - S(24, s)));
+        int wantH = Math.Min(S(900, s), Math.Max(480, wa.Height - S(24, s)));
+        int finalW = Math.Max(minW, Math.Min(wantW, wa.Width));
+        int finalH = Math.Max(minH, Math.Min(wantH, wa.Height));
 
-        ApplyResponsiveLayout();
+        Bounds = new Rectangle(
+            wa.X + Math.Max(0, (wa.Width - finalW) / 2),
+            wa.Y + Math.Max(0, (wa.Height - finalH) / 2),
+            finalW,
+            finalH);
+
+        LayoutDashboard();
     }
 
-    protected override void OnResize(EventArgs e)
+    protected override void OnShown(EventArgs e)
     {
-        base.OnResize(e);
-        if (_layoutReady && WindowState != FormWindowState.Minimized)
-        {
-            ApplyResponsiveLayout();
-        }
+        base.OnShown(e);
+        LayoutDashboard();
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
-        if (_layoutReady)
+        if (_constructed)
         {
-            ApplyResponsiveLayout();
+            LayoutDashboard();
+        }
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (_constructed)
+        {
+            LayoutDashboard();
         }
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.O)
+        if (e.KeyCode == Keys.F5)
         {
-            PromptOpenWave();
+            RefreshProcessList(0);
             e.Handled = true;
-            e.SuppressKeyPress = true;
         }
     }
 
@@ -306,294 +299,389 @@ internal sealed class StudioForm : Form
         if (disposing)
         {
             _timer.Stop();
+            _timer.Tick -= OnTimerTick;
             _timer.Dispose();
+            _panel.LanguageChanged -= OnSidebarLanguageChanged;
+            _viewer.QuickCropRequested -= OnQuickCropRequested;
+            _viewer.QuickAlignRequested -= OnQuickAlignRequested;
             _toolTip.Dispose();
-            _panel.LanguageChanged -= OnLanguageChanged;
-            _panel.Dispose();
-            _viewer.Dispose();
-            _diagnosticsPanel.Dispose();
-            _session.Dispose();
-            _fonts.Dispose();
         }
 
         base.Dispose(disposing);
+
+        if (disposing)
+        {
+            if (_ownsSession)
+            {
+                _session?.Dispose();
+            }
+
+            _fonts.Dispose();
+            _brandFont.Dispose();
+            _brandSubFont.Dispose();
+        }
     }
 
-    private static void ScheduleTemporaryCleanup()
+    private string T(string en, string zh) => UiStrings.Pick(_lang, en, zh);
+
+    private static int S(int logicalPixels, float scale) => StudioUi.S(logicalPixels, scale);
+
+    private ActionButton CreateHeaderButton(ButtonKind kind)
     {
-        Task.Run(() =>
+        var button = new ActionButton
+        {
+            Kind = kind,
+            Font = _fonts.SmallBold
+        };
+        button.ApplyTheme(_theme);
+        return button;
+    }
+
+    private int CurrentSelectedPid() =>
+        _processCombo.SelectedItem is ProcessItem item ? item.Pid : 0;
+
+    private void ApplyLanguage()
+    {
+        Text = T("Super Decoder Studio", "超级解码器工作室");
+        _header.Title = T("SUPER DECODER · STUDIO", "超级解码器 · 工作室");
+        _header.Subtitle = T(
+            "SDR Reception Workbench — Live image, text & signal diagnostics",
+            "SDR 接收工作台 — 实时图像、文本与信号诊断");
+
+        _refreshButton.Text = T("⟳ Refresh", "⟳ 刷新");
+        _connectButton.Text = T("Connect", "连接");
+        _disconnectButton.Text = T("Disconnect", "断开");
+        _archiveButton.Text = UiStrings.BtnArchive(_lang);
+        _updateButton.Text = T("⟳ Updates", "⟳ 检查更新");
+        _advancedButton.Text = T("⚙ Advanced", "⚙ 高级设置");
+
+        _toolTip.SetToolTip(_refreshButton, T("Rescan running SDR# processes", "重新扫描正在运行的 SDR# 进程"));
+        _toolTip.SetToolTip(_processCombo, T("Select a running SDR# process", "选择正在运行的 SDR# 进程"));
+        _toolTip.SetToolTip(_connectButton, T("Attach reception to the selected SDR# process", "将接收连接到所选 SDR# 进程"));
+        _toolTip.SetToolTip(_disconnectButton, T("Disconnect from SDR# and continue offline", "断开与 SDR# 的连接并转入离线模式"));
+        _toolTip.SetToolTip(_archiveButton, UiStrings.TooltipArchive(_lang));
+        _toolTip.SetToolTip(_updateButton, T("Check GitHub for the latest stable release", "检查 GitHub 上的最新正式版本"));
+        _toolTip.SetToolTip(_advancedButton, T("Timing, gate, CW and acceptance settings", "时序、门限、CW 与判定设置"));
+
+        _viewer.SetLanguage(_lang);
+        _diagnosticsPanel.ApplyThemeAndLanguage(_theme, _fonts, _lang);
+        _telemetry.SetLanguage(_lang);
+        _spectrum.SetLanguage(_lang);
+
+        if (!_updatingSource &&
+            _processCombo.Items.Count == 1 &&
+            _processCombo.Items[0] is ProcessItem { Pid: 0 })
+        {
+            _updatingSource = true;
+            try
+            {
+                _processCombo.Items[0] = new ProcessItem(0, T("No SDR# process found", "未发现 SDR# 进程"));
+                _processCombo.SelectedIndex = 0;
+            }
+            finally
+            {
+                _updatingSource = false;
+            }
+        }
+
+        UpdateConnectionVisuals();
+        if (_constructed)
+        {
+            LayoutDashboard();
+        }
+    }
+
+    private void OnSidebarLanguageChanged(UiLanguage lang)
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
         {
             try
             {
-                StorageMaintenance.CleanupTemporaryFiles();
+                BeginInvoke(new Action<UiLanguage>(OnSidebarLanguageChanged), lang);
             }
             catch
             {
-                // Cleanup is best effort; startup and background ticks must never fail because of it.
+                // Form is closing.
             }
-        });
-    }
 
-    private void ApplyResponsiveLayout()
-    {
-        float s = DeviceDpi / 96f;
-        int clientW = Math.Max(1, ClientSize.Width);
-        int clientH = Math.Max(1, ClientSize.Height);
-
-        int topH = StudioUi.S(48, s);
-        int leftW = Math.Clamp(
-            (int)Math.Round(clientW * 0.36f),
-            StudioUi.S(292, s),
-            StudioUi.S(376, s));
-
-        int availRightH = Math.Max(200, clientH - topH);
-        int diagH = Math.Clamp(
-            (int)Math.Round(availRightH * 0.34f),
-            StudioUi.S(172, s),
-            StudioUi.S(236, s));
-
-        _root.SuspendLayout();
-        _rightStack.SuspendLayout();
-        try
-        {
-            _root.RowStyles[0].Height = topH;
-            _root.ColumnStyles[0].Width = leftW;
-            _rightStack.RowStyles[1].Height = diagH;
-        }
-        finally
-        {
-            _rightStack.ResumeLayout(false);
-            _root.ResumeLayout(true);
-        }
-
-        LayoutTopBar();
-    }
-
-    private void LayoutTopBar()
-    {
-        if (_topBar.ClientSize.Width <= 0 || _topBar.ClientSize.Height <= 0)
-        {
             return;
         }
 
-        float s = DeviceDpi / 96f;
-        int padL = StudioUi.S(14, s);
-        int padR = StudioUi.S(12, s);
-        int gap = StudioUi.S(6, s);
-        int btnH = StudioUi.S(30, s);
-        int btnY = Math.Max(0, (_topBar.ClientSize.Height - btnH) / 2);
-
-        Font btnFont = _fonts.SmallBold;
-        int settingsW = StudioUi.MeasureButtonWidth(_settingsButton.Text, btnFont, s, minLogical: 78, padLogical: 18);
-        int updateW = StudioUi.MeasureButtonWidth(_updateButton.Text, btnFont, s, minLogical: 70, padLogical: 18);
-        int sourceW = StudioUi.MeasureButtonWidth(_sourceButton.Text, btnFont, s, minLogical: 88, padLogical: 20);
-        int openW = StudioUi.MeasureButtonWidth(_openWavButton.Text, btnFont, s, minLogical: 82, padLogical: 20);
-
-        int rightX = _topBar.ClientSize.Width - padR;
-        int settingsX = Math.Max(padL, rightX - settingsW);
-        int updateX = Math.Max(padL, settingsX - gap - updateW);
-        int sourceX = Math.Max(padL, updateX - gap - sourceW);
-        int openX = Math.Max(padL, sourceX - gap - openW);
-
-        _openWavButton.SetBounds(openX, btnY, openW, btnH);
-        _sourceButton.SetBounds(sourceX, btnY, sourceW, btnH);
-        _updateButton.SetBounds(updateX, btnY, updateW, btnH);
-        _settingsButton.SetBounds(settingsX, btnY, settingsW, btnH);
-
-        Size titleMeasured = TextRenderer.MeasureText(
-            _titleLabel.Text,
-            _titleLabel.Font,
-            new Size(400, _topBar.ClientSize.Height),
-            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-        int maxTitleW = Math.Max(StudioUi.S(60, s), openX - padL - StudioUi.S(10, s));
-        int titleW = Math.Min(titleMeasured.Width + StudioUi.S(8, s), maxTitleW);
-        _titleLabel.SetBounds(padL, 0, titleW, _topBar.ClientSize.Height);
-
-        int pillX = padL + titleW + StudioUi.S(10, s);
-        int pillW = openX - StudioUi.S(10, s) - pillX;
-        int pillH = StudioUi.S(26, s);
-        int pillY = Math.Max(0, (_topBar.ClientSize.Height - pillH) / 2);
-
-        _statusPill.Visible = pillW >= StudioUi.S(76, s);
-        if (_statusPill.Visible)
-        {
-            _statusPill.SetBounds(pillX, pillY, pillW, pillH);
-        }
-    }
-
-    private void OnLanguageChanged(UiLanguage lang)
-    {
         _lang = lang;
-        _viewer.SetLanguage(lang);
-        _diagnosticsPanel.ApplyThemeAndLanguage(_theme, _fonts, lang);
-        UpdateTexts();
-        LayoutTopBar();
-        _lastStatus = string.Empty;
-        RefreshStatusIndicator();
+        ApplyLanguage();
     }
 
-    private void UpdateTexts()
+    private void OnTimerTick(object? sender, EventArgs e)
     {
-        string title = UiStrings.Pick(_lang, "Super Decoder", "超级解码器");
-        Text = title;
-        _titleLabel.Text = title;
-
-        _openWavButton.Text = UiStrings.Pick(_lang, "Open WAV", "打开 WAV");
-        _openWavButton.AccessibleName = _openWavButton.Text;
-        _toolTip.SetToolTip(
-            _openWavButton,
-            UiStrings.Pick(_lang, "Open a WAV file to decode (Ctrl+O, or drag & drop)", "打开 WAV 文件进行解码（Ctrl+O，或直接拖放）"));
-
-        _sourceButton.Text = UiStrings.Pick(_lang, "SDR# Source", "SDR# 信号源");
-        _sourceButton.AccessibleName = _sourceButton.Text;
-        _toolTip.SetToolTip(
-            _sourceButton,
-            UiStrings.Pick(_lang, "Connect to a running SDR# instance", "连接到运行中的 SDR# 进程"));
-
-        _updateButton.Text = UiStrings.Pick(_lang, "Updates", "检查更新");
-        _updateButton.AccessibleName = _updateButton.Text;
-        _toolTip.SetToolTip(
-            _updateButton,
-            UiStrings.Pick(_lang, "Check for new Super Decoder releases", "检查超级解码器新版本"));
-
-        _settingsButton.Text = UiStrings.Pick(_lang, "Settings", "高级设置");
-        _settingsButton.AccessibleName = _settingsButton.Text;
-        _toolTip.SetToolTip(
-            _settingsButton,
-            UiStrings.Pick(_lang, "Configure timing recovery, gating and CW parameters", "配置时序恢复、门限与 CW 解码参数"));
-    }
-
-    private void PromptOpenWave()
-    {
-        using var dialog = new OpenFileDialog
+        if (IsDisposed || Disposing || _timerTick)
         {
-            Title = UiStrings.Pick(_lang, "Open WAV File", "打开 WAV 文件"),
-            Filter = UiStrings.BuildFileFilter(InputKind.Wav, _lang),
-            CheckFileExists = true,
-            RestoreDirectory = true
-        };
+            return;
+        }
 
+        _timerTick = true;
         try
         {
-            string? lastDir = UiSettings.LoadOrDefault().LastImportDirectory;
-            if (!string.IsNullOrWhiteSpace(lastDir) && Directory.Exists(lastDir))
+            Snapshot snapshot = _panel.Read();
+
+            string? previousInspectError = _inspectError;
+            Diagnostics diagnostics;
+            if (_session is not null)
             {
-                dialog.InitialDirectory = lastDir;
+                try
+                {
+                    diagnostics = _session.Inspect();
+                    _inspectError = null;
+                }
+                catch (Exception ex)
+                {
+                    diagnostics = Diagnostics.Empty;
+                    _inspectError = ex.Message;
+                }
             }
-        }
-        catch
-        {
-            // Ignore inaccessible preference paths.
-        }
+            else
+            {
+                diagnostics = Diagnostics.Empty;
+                _inspectError = null;
+            }
 
-        if (dialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.FileName))
-        {
-            return;
-        }
+            TuningChangeNotice? notice = null;
+            try
+            {
+                notice = _tuningMonitor.Observe(snapshot);
+            }
+            catch
+            {
+                // Never let tuning-change observation disrupt the live UI loop.
+            }
 
-        OpenWave(dialog.FileName);
-    }
+            _viewer.UpdateSnapshot(snapshot);
+            _diagnosticsPanel.UpdateDiagnostics(diagnostics, snapshot.Mode);
+            _telemetry.UpdateData(diagnostics, snapshot);
+            _spectrum.UpdateDiagnostics(diagnostics);
 
-    private async void OnCheckUpdatesClicked()
-    {
-        if (_checkingUpdates || IsDisposed || Disposing)
-        {
-            return;
-        }
+            PollSessionState(force: false);
+            if (!string.Equals(previousInspectError, _inspectError, StringComparison.Ordinal))
+            {
+                UpdateConnectionVisuals();
+            }
 
-        _checkingUpdates = true;
-        _updateButton.Enabled = false;
-        try
-        {
-            await ReleaseCheck.ShowAsync(this, _lang);
+            if (notice is not null)
+            {
+                PromptSavePreviousResult(notice);
+            }
         }
         catch (Exception ex)
         {
-            if (!IsDisposed && !Disposing)
-            {
-                ShowStatusOverride(
-                    UiStrings.Pick(_lang, "Update check failed: ", "检查更新失败：") + ex.Message,
-                    _theme.DangerRed,
-                    5000);
-            }
+            _localError = ex.Message;
+            UpdateConnectionVisuals();
         }
         finally
         {
-            _checkingUpdates = false;
-            if (!IsDisposed && !Disposing)
-            {
-                _updateButton.Enabled = true;
-            }
+            _timerTick = false;
         }
     }
 
-    private void AttachWaveDropHandlers(Control control, bool recursive)
+    private void PollSessionState(bool force)
     {
-        control.AllowDrop = true;
-        control.DragEnter += OnWaveDragEnter;
-        control.DragOver += OnWaveDragEnter;
-        control.DragLeave += OnWaveDragLeave;
-        control.DragDrop += OnWaveDragDrop;
+        bool connected = false;
+        int pid = 0;
+        string? error = null;
+        if (_session is not null)
+        {
+            try
+            {
+                connected = _session.Connected;
+                pid = _session.SourcePid;
+                error = _session.ConnectionError;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+        }
 
-        if (!recursive)
+        bool changed = force ||
+                       connected != _lastConnected ||
+                       pid != _lastPid ||
+                       !string.Equals(error, _lastConnErr, StringComparison.Ordinal);
+        _lastConnected = connected;
+        _lastPid = pid;
+        _lastConnErr = error;
+
+        if (changed)
+        {
+            UpdateConnectionVisuals();
+        }
+    }
+
+    private void UpdateConnectionVisuals()
+    {
+        string? bannerMessage = FirstError(_lastConnErr, _localError, _inspectError);
+
+        string previousStatus = _header.StatusText;
+        Color previousColor = _header.StatusColor;
+        bool previousBanner = _banner.Visible;
+
+        string statusText;
+        Color statusColor;
+        if (_lastConnected)
+        {
+            statusText = T("CONNECTED", "已连接");
+            statusColor = _theme.LiveGreen;
+        }
+        else if (!string.IsNullOrWhiteSpace(bannerMessage))
+        {
+            statusText = T("LINK ERROR", "连接异常");
+            statusColor = _theme.DangerRed;
+        }
+        else
+        {
+            statusText = T("OFFLINE", "离线");
+            statusColor = _theme.WarningAmber;
+        }
+
+        _header.StatusText = statusText;
+        _header.StatusColor = statusColor;
+
+        string bannerText = bannerMessage ?? string.Empty;
+        if (_banner.Visible != (bannerMessage is not null) ||
+            !string.Equals(_banner.Message, bannerText, StringComparison.Ordinal))
+        {
+            _banner.Message = bannerText;
+            _banner.Visible = bannerMessage is not null;
+        }
+
+        _toolTip.SetToolTip(_banner, bannerText);
+        _toolTip.SetToolTip(
+            _header,
+            _lastConnected
+                ? T($"Connected to SDR# PID {_lastPid}", $"已连接 SDR# PID {_lastPid}")
+                : (_session is null
+                    ? T("Offline — external preview receiver", "离线 — 外部预览接收器")
+                    : T("Offline — choose a running SDR# process to connect", "离线 — 请选择正在运行的 SDR# 进程进行连接")));
+
+        bool hasSession = _session is not null;
+        int selectedPid = CurrentSelectedPid();
+        _connectButton.Enabled = hasSession && !_lastConnected && selectedPid > 0;
+        _disconnectButton.Enabled = hasSession && _lastConnected;
+        _processCombo.Enabled = hasSession && !_lastConnected;
+        _refreshButton.Enabled = hasSession && !_lastConnected;
+        _archiveButton.Enabled = true;
+        _updateButton.Enabled = !_checkingUpdates;
+        _advancedButton.Enabled = hasSession;
+
+        bool layoutNeeded = _constructed &&
+                            (previousStatus != statusText ||
+                             previousColor != statusColor ||
+                             previousBanner != _banner.Visible);
+        if (layoutNeeded)
+        {
+            LayoutDashboard();
+        }
+        else
+        {
+            _header.Invalidate();
+        }
+    }
+
+    private static string? FirstError(string? a, string? b, string? c)
+    {
+        if (!string.IsNullOrWhiteSpace(a))
+        {
+            return a;
+        }
+
+        if (!string.IsNullOrWhiteSpace(b))
+        {
+            return b;
+        }
+
+        if (!string.IsNullOrWhiteSpace(c))
+        {
+            return c;
+        }
+
+        return null;
+    }
+
+    private void RefreshProcessList(int selectPid)
+    {
+        if (_updatingSource || IsDisposed)
         {
             return;
         }
 
-        foreach (Control child in control.Controls)
+        _updatingSource = true;
+        try
         {
-            AttachWaveDropHandlers(child, recursive: true);
-        }
-    }
-
-    private void OnWaveDragEnter(object? sender, DragEventArgs e)
-    {
-        if (TryExtractWavePath(e.Data, out _))
-        {
-            e.Effect = DragDropEffects.Copy;
-            _viewer.SetDragHover(true);
-        }
-        else
-        {
-            e.Effect = DragDropEffects.None;
-            _viewer.SetDragHover(false);
-        }
-    }
-
-    private void OnWaveDragLeave(object? sender, EventArgs e)
-    {
-        _viewer.SetDragHover(false);
-    }
-
-    private void OnWaveDragDrop(object? sender, DragEventArgs e)
-    {
-        _viewer.SetDragHover(false);
-        if (TryExtractWavePath(e.Data, out string wavPath))
-        {
-            OpenWave(wavPath);
-        }
-    }
-
-    private static bool TryExtractWavePath(IDataObject? data, out string path)
-    {
-        path = string.Empty;
-        if (data is null || !data.GetDataPresent(DataFormats.FileDrop))
-        {
-            return false;
-        }
-
-        if (data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0)
-        {
-            return false;
-        }
-
-        foreach (string file in files)
-        {
-            if (!string.IsNullOrWhiteSpace(file) &&
-                string.Equals(Path.GetExtension(file), ".wav", StringComparison.OrdinalIgnoreCase) &&
-                File.Exists(file))
+            int current = selectPid > 0 ? selectPid : CurrentSelectedPid();
+            if (current <= 0 && _lastConnected)
             {
-                path = file;
+                current = _lastPid;
+            }
+
+            List<ProcessItem> items = FindSdrProcesses();
+            if (current > 0 &&
+                _lastConnected &&
+                current == _lastPid &&
+                !ContainsPid(items, current))
+            {
+                items.Add(new ProcessItem(current, $"PID {current} · SDR#"));
+            }
+
+            _processCombo.BeginUpdate();
+            try
+            {
+                _processCombo.Items.Clear();
+                if (items.Count == 0)
+                {
+                    _processCombo.Items.Add(new ProcessItem(0, T("No SDR# process found", "未发现 SDR# 进程")));
+                    _processCombo.SelectedIndex = 0;
+                }
+                else
+                {
+                    foreach (ProcessItem item in items)
+                    {
+                        _processCombo.Items.Add(item);
+                    }
+
+                    int index = 0;
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        if (items[i].Pid == current)
+                        {
+                            index = i;
+                            break;
+                        }
+                    }
+
+                    _processCombo.SelectedIndex = index;
+                }
+            }
+            finally
+            {
+                _processCombo.EndUpdate();
+            }
+        }
+        finally
+        {
+            _updatingSource = false;
+        }
+
+        UpdateConnectionVisuals();
+    }
+
+    private static bool ContainsPid(List<ProcessItem> items, int pid)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i].Pid == pid)
+            {
                 return true;
             }
         }
@@ -601,430 +689,914 @@ internal sealed class StudioForm : Form
         return false;
     }
 
-    private void ShowSourceMenu()
+    private static List<ProcessItem> FindSdrProcesses()
     {
-        var menu = new ContextMenuStrip();
-        menu.Closed += (_, _) =>
-        {
-            if (!IsDisposed && IsHandleCreated)
-            {
-                try { BeginInvoke(new Action(menu.Dispose)); } catch { menu.Dispose(); }
-            }
-            else
-            {
-                menu.Dispose();
-            }
-        };
-
-        var header = new ToolStripMenuItem(UiStrings.Pick(_lang, "Running SDR# processes", "运行中的 SDR# 进程"))
-        {
-            Enabled = false
-        };
-        menu.Items.Add(header);
-
-        var processes = new List<(int Pid, string Name)>();
+        var result = new List<ProcessItem>();
+        Process[] processes;
         try
         {
-            foreach (Process process in Process.GetProcesses())
+            processes = Process.GetProcesses();
+        }
+        catch
+        {
+            return result;
+        }
+
+        foreach (Process process in processes)
+        {
+            try
             {
+                string name = process.ProcessName;
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                bool match = name.Contains("SDRSharp", StringComparison.OrdinalIgnoreCase) ||
+                             name.Contains("SDR#", StringComparison.OrdinalIgnoreCase);
+                if (!match)
+                {
+                    continue;
+                }
+
+                int pid = process.Id;
+                string title = string.Empty;
                 try
                 {
-                    if (process.ProcessName.StartsWith("SDRSharp", StringComparison.OrdinalIgnoreCase))
-                    {
-                        processes.Add((process.Id, process.ProcessName));
-                    }
+                    title = process.MainWindowTitle?.Trim() ?? string.Empty;
                 }
                 catch
                 {
-                    // Process may exit while enumerating.
+                    // Process may be exiting or owned by another session.
                 }
-                finally
-                {
-                    process.Dispose();
-                }
-            }
-        }
-        catch
-        {
-            // Process enumeration can be restricted; show the empty state.
-        }
 
-        processes.Sort((a, b) => a.Pid.CompareTo(b.Pid));
-        if (processes.Count == 0)
-        {
-            menu.Items.Add(new ToolStripMenuItem(UiStrings.Pick(_lang, "No SDR# process found", "未找到运行中的 SDR# 进程"))
+                string display = string.IsNullOrEmpty(title)
+                    ? $"PID {pid} · {name}"
+                    : $"PID {pid} · {name} — {title}";
+                result.Add(new ProcessItem(pid, display));
+            }
+            catch
             {
-                Enabled = false
-            });
-        }
-        else
-        {
-            foreach (var (pid, name) in processes)
+                // Skip inaccessible or exiting processes.
+            }
+            finally
             {
-                string label = string.Create(CultureInfo.InvariantCulture, $"{name}  ·  PID {pid}");
-                var item = new ToolStripMenuItem(label)
-                {
-                    Checked = _session.SourcePid == pid && _session.Connected
-                };
-                item.Click += (_, _) => ConnectToPid(pid);
-                menu.Items.Add(item);
+                process.Dispose();
             }
         }
 
-        menu.Items.Add(new ToolStripSeparator());
-        var disconnect = new ToolStripMenuItem(UiStrings.Pick(_lang, "Disconnect", "断开连接"))
-        {
-            Enabled = _session.SourcePid > 0
-        };
-        disconnect.Click += (_, _) =>
-        {
-            _session.Disconnect();
-            _tuningMonitor.Reset();
-            _lastStatus = string.Empty;
-            RefreshStatusIndicator();
-        };
-        menu.Items.Add(disconnect);
-
-        menu.Show(_sourceButton, new Point(0, _sourceButton.Height));
+        result.Sort(static (a, b) => a.Pid.CompareTo(b.Pid));
+        return result;
     }
 
-    private void ConnectToPid(int pid)
+    private void OnConnectClicked(object? sender, EventArgs e)
     {
+        if (_session is null)
+        {
+            return;
+        }
+
+        int pid = CurrentSelectedPid();
+        if (pid <= 0)
+        {
+            return;
+        }
+
+        _localError = null;
         try
         {
-            _tuningMonitor.Reset();
             _session.Connect(pid);
-            _lastStatus = string.Empty;
-            RefreshStatusIndicator();
         }
         catch (Exception ex)
         {
-            ShowStatusOverride(
-                UiStrings.Pick(_lang, "Connect failed: ", "连接失败：") + ex.Message,
-                _theme.DangerRed,
-                5000);
+            _localError = ex.Message;
+        }
+
+        PollSessionState(force: true);
+    }
+
+    private void OnDisconnectClicked(object? sender, EventArgs e)
+    {
+        if (_session is null)
+        {
+            return;
+        }
+
+        _localError = null;
+        try
+        {
+            _session.Disconnect();
+        }
+        catch (Exception ex)
+        {
+            _localError = ex.Message;
+        }
+
+        PollSessionState(force: true);
+    }
+
+    private void OnArchiveClicked(object? sender, EventArgs e)
+    {
+        try
+        {
+            ReceptionLibrary.Show(this, _receiver, _lang);
+        }
+        catch (Exception ex)
+        {
+            _localError = ex.Message;
+            UpdateConnectionVisuals();
         }
     }
 
-    private (string Text, Color Dot) BuildStatus()
+    private async void OnUpdateClicked(object? sender, EventArgs e)
     {
-        long now = Environment.TickCount64;
-        if (_statusOverride.Length > 0 && now < _statusOverrideUntil)
+        if (_checkingUpdates)
         {
-            return (_statusOverride, _statusOverrideDot.IsEmpty ? _theme.Accent : _statusOverrideDot);
+            return;
         }
 
-        if (_statusOverride.Length > 0)
+        _checkingUpdates = true;
+        UpdateConnectionVisuals();
+        try
         {
-            _statusOverride = string.Empty;
-            _statusOverrideDot = Color.Empty;
+            await ReleaseCheck.ShowAsync(this, _lang);
         }
-
-        if (_lastSnapshot.Importing)
+        catch (Exception ex)
         {
-            string file = string.IsNullOrWhiteSpace(_lastSnapshot.Source) ? "WAV" : _lastSnapshot.Source;
-            return (
-                UiStrings.Pick(_lang, $"IMPORTING · {file}", $"正在导入 · {file}"),
-                _theme.Accent);
+            _localError = ex.Message;
+            UpdateConnectionVisuals();
         }
-
-        if (_session.SourcePid > 0)
+        finally
         {
-            if (_session.Connected)
+            _checkingUpdates = false;
+            if (!IsDisposed && !Disposing)
             {
-                if (_lastSnapshot.Running)
+                UpdateConnectionVisuals();
+            }
+        }
+    }
+
+    private void OnAdvancedClicked(object? sender, EventArgs e)
+    {
+        if (_session is null)
+        {
+            return;
+        }
+
+        try
+        {
+            using var dialog = new AdvancedSettingsDialog(_theme, _fonts, _lang, _tuning);
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                return;
+            }
+
+            _localError = null;
+            Tuning next = dialog.Result;
+            bool applied = true;
+            try
+            {
+                _session.Apply(next);
+            }
+            catch (Exception ex)
+            {
+                applied = false;
+                _localError = ex.Message;
+            }
+
+            if (applied)
+            {
+                _tuning = next;
+                _viewer.SetQuickCropEnabled(_tuning.QuickCrop);
+                if (!StudioSettingsStore.Save(_tuning))
                 {
-                    return (
-                        _lang == UiLanguage.ZhHans
-                            ? $"实时 · SDR# PID {_session.SourcePid}"
-                            : $"LIVE · SDR# PID {_session.SourcePid}",
-                        _theme.LiveGreen);
+                    _localError = T(
+                        "Settings applied, but could not be saved to disk.",
+                        "设置已应用，但无法保存到磁盘。");
                 }
-
-                return (
-                    _lang == UiLanguage.ZhHans
-                        ? $"已暂停 · SDR# PID {_session.SourcePid}"
-                        : $"PAUSED · SDR# PID {_session.SourcePid}",
-                    _theme.WarningAmber);
             }
 
-            if (!string.IsNullOrWhiteSpace(_session.ConnectionError))
-            {
-                return (
-                    UiStrings.Pick(_lang, "OFFLINE · Bridge error: ", "离线 · 桥接错误：") + _session.ConnectionError,
-                    _theme.DangerRed);
-            }
-
-            return (
-                _lang == UiLanguage.ZhHans
-                    ? $"正在连接 · SDR# PID {_session.SourcePid}"
-                    : $"CONNECTING · SDR# PID {_session.SourcePid}",
-                _theme.WarningAmber);
+            UpdateConnectionVisuals();
         }
-
-        if (!string.IsNullOrWhiteSpace(_lastSnapshot.Source) &&
-            !string.Equals(_lastSnapshot.Source, "SDR#", StringComparison.Ordinal))
+        catch (Exception ex)
         {
-            return (
-                UiStrings.Pick(_lang, $"OFFLINE · {_lastSnapshot.Source}", $"离线 · {_lastSnapshot.Source}"),
-                _theme.Accent);
+            _localError = ex.Message;
+            UpdateConnectionVisuals();
         }
-
-        return (
-            UiStrings.Pick(_lang, "OFFLINE · Local / File", "离线 · 本地/文件模式"),
-            _theme.TextMuted);
     }
 
-    private void RefreshStatusIndicator()
+    private int OnQuickCropRequested(int topRow)
     {
-        (string status, Color dot) = BuildStatus();
-        _sourceButton.ActiveHighlight = _session.Connected;
-
-        if (!string.Equals(status, _lastStatus, StringComparison.Ordinal) || dot != _lastStatusDot)
+        try
         {
-            _lastStatus = status;
-            _lastStatusDot = dot;
-            _statusPill.UpdateStatus(status, dot);
-            _toolTip.SetToolTip(_statusPill, status);
+            return _receiver.QuickCrop(topRow);
+        }
+        catch (Exception ex)
+        {
+            _localError = ex.Message;
+            UpdateConnectionVisuals();
+            return 0;
         }
     }
 
-    private void ShowStatusOverride(string text, Color dotColor, int durationMs)
+    private int OnQuickAlignRequested()
     {
-        _statusOverride = text;
-        _statusOverrideDot = dotColor;
-        _statusOverrideUntil = Environment.TickCount64 + Math.Max(500, durationMs);
-        _lastStatus = string.Empty;
-        RefreshStatusIndicator();
+        try
+        {
+            return _receiver.QuickAlign();
+        }
+        catch (Exception ex)
+        {
+            _localError = ex.Message;
+            UpdateConnectionVisuals();
+            return -1;
+        }
     }
 
-    private void OnTimerTick()
+    private void PromptSavePreviousResult(TuningChangeNotice notice)
     {
-        if (IsDisposed || Disposing || _prompting)
+        if (_promptingTuningChange || IsDisposed || Disposing)
         {
             return;
         }
 
-        Snapshot snapshot;
+        _promptingTuningChange = true;
         try
         {
-            snapshot = _panel.Read();
-            _lastSnapshot = snapshot;
-            _viewer.UpdateSnapshot(snapshot);
-            _diagnosticsTick++;
-            if ((_diagnosticsTick & 1) == 0)
-            {
-                _diagnosticsPanel.UpdateDiagnostics(_session.Inspect(), snapshot.Mode);
-            }
-        }
-        catch
-        {
-            // Ignore transient UI refresh errors while shutting down.
-            return;
-        }
+            string oldFreq = FormatTuneFrequency(notice.OldFrequency);
+            string newFreq = FormatTuneFrequency(notice.NewFrequency);
+            string oldDet = string.IsNullOrWhiteSpace(notice.OldDetector) ? "—" : notice.OldDetector;
+            string newDet = string.IsNullOrWhiteSpace(notice.NewDetector) ? "—" : notice.NewDetector;
+            string modeName = UiStrings.ModeShortName(notice.PreviousMode, _lang);
 
-        TuningChangeNotice? notice = null;
-        try
-        {
-            notice = _tuningMonitor.Observe(snapshot);
-        }
-        catch
-        {
-            // Never let prompt bookkeeping disrupt reception.
-        }
-
-        if (notice is not null && !_prompting)
-        {
-            HandleTuningChangeNotice(notice);
-        }
-
-        long tick = Environment.TickCount64;
-        if (tick - _lastCleanupTick >= 300_000)
-        {
-            _lastCleanupTick = tick;
-            ScheduleTemporaryCleanup();
-        }
-
-        RefreshStatusIndicator();
-    }
-
-    private void HandleTuningChangeNotice(TuningChangeNotice notice)
-    {
-        _prompting = true;
-        try
-        {
-            string oldDetector = string.IsNullOrWhiteSpace(notice.OldDetector)
-                ? "—"
-                : notice.OldDetector;
-            string newDetector = string.IsNullOrWhiteSpace(notice.NewDetector)
-                ? "—"
-                : notice.NewDetector;
-            string oldSummary = UiStrings.FormatFrequency(notice.OldFrequency) + " · " + oldDetector + " · " +
-                UiStrings.ModeDisplayName(notice.PreviousMode, _lang);
-            string newSummary = UiStrings.FormatFrequency(notice.NewFrequency) + " · " + newDetector;
-
-            string title = UiStrings.Pick(_lang, "SDR# tuning changed", "检测到 SDR# 调谐变化");
-            string message = _lang == UiLanguage.ZhHans
-                ? $"检测到 SDR# 频率或检波方式发生变动：\n\n变更前：{oldSummary}\n变更后：{newSummary}\n\n是否将刚刚收到的这一部分保存为卡片？"
-                : $"SDR# frequency or detector changed:\n\nBefore: {oldSummary}\nAfter:  {newSummary}\n\nSave the just-received portion as a card?";
+            string message = T(
+                $"SDR# tuning changed: {oldDet} {oldFreq} → {newDet} {newFreq}.\n\n" +
+                $"The previous decoded {modeName} result is about to be cleared.\n" +
+                "Save it to the archive before switching?",
+                $"SDR# 调谐已变更：{oldDet} {oldFreq} → {newDet} {newFreq}。\n\n" +
+                $"上一段 {modeName} 解码结果即将被清空。\n" +
+                "切换前是否将其保存到档案库？");
 
             DialogResult answer = MessageBox.Show(
                 this,
                 message,
-                title,
+                T("Tuning changed", "调谐已变更"),
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button1);
-
-            if (answer == DialogResult.Yes)
+            if (answer != DialogResult.Yes)
             {
-                SavePreviousReceptionAsync(notice.Previous);
+                return;
             }
-        }
-        finally
-        {
-            _prompting = false;
-        }
-    }
 
-    private async void SavePreviousReceptionAsync(Snapshot previous)
-    {
-        UiLanguage lang = _lang;
-        ShowStatusOverride(
-            UiStrings.Pick(lang, "Saving previous reception...", "正在保存上一段接收..."),
-            _theme.Accent,
-            10_000);
-
-        try
-        {
-            UiSettings settings = UiSettings.LoadOrDefault();
-            CardFormat format = settings.Format;
-            CardTemplate template = settings.Template;
-            if (format == CardFormat.HtmlWithAudio && previous.Audio is not { Samples: > 0 })
+            UiSettings prefs = UiSettings.LoadOrDefault();
+            CardFormat format = prefs.Format;
+            if (format == CardFormat.HtmlWithAudio && notice.Previous.Audio is null)
             {
                 format = CardFormat.Html;
             }
 
-            string notes = UiStrings.Pick(lang, "Auto-saved before tuning change", "调谐变更前自动保存");
-            string path = await Task.Run(() => _session.Save(previous, notes, format, template));
-            if (IsDisposed || Disposing)
+            _localError = null;
+            string savedPath = _receiver.Save(notice.Previous, string.Empty, format, prefs.Template);
+            if (!string.IsNullOrWhiteSpace(savedPath))
             {
-                return;
+                _toolTip.SetToolTip(_archiveButton, T("Last saved: ", "最近保存：") + savedPath);
             }
 
-            string fileName = Path.GetFileName(path);
-            ShowStatusOverride(
-                UiStrings.Pick(_lang, "Saved previous reception: ", "已保存上一段接收：") + fileName,
-                _theme.LiveGreen,
-                5000);
+            UpdateConnectionVisuals();
         }
         catch (Exception ex)
         {
-            if (IsDisposed || Disposing)
-            {
-                return;
-            }
-
-            ShowStatusOverride(
-                UiStrings.Pick(_lang, "Save failed: ", "保存失败：") + ex.Message,
-                _theme.DangerRed,
-                5000);
-            MessageBox.Show(
-                this,
-                UiStrings.Pick(_lang, "Unable to save the previous reception: ", "无法保存上一段接收：") + ex.Message,
-                UiStrings.Pick(_lang, "Save failed", "保存失败"),
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
+            _localError = ex.Message;
+            UpdateConnectionVisuals();
+        }
+        finally
+        {
+            _promptingTuningChange = false;
         }
     }
 
-    private void OpenAdvancedSettings()
+    private static string FormatTuneFrequency(long hz) =>
+        hz > 0 ? UiStrings.FormatFrequency(hz) : "—";
+
+    private void AttachDropHandlers(Control root)
     {
-        using var dialog = new AdvancedSettingsDialog(_theme, _fonts, _lang, _session.Settings);
-        if (dialog.ShowDialog(this) != DialogResult.OK)
+        if (root is not TextBoxBase)
+        {
+            root.AllowDrop = true;
+            root.DragEnter += OnDragEnter;
+            root.DragOver += OnDragOver;
+            root.DragLeave += OnDragLeave;
+            root.DragDrop += OnDragDrop;
+        }
+
+        foreach (Control child in root.Controls)
+        {
+            AttachDropHandlers(child);
+        }
+    }
+
+    private static string? GetDropWavPath(DragEventArgs e)
+    {
+        try
+        {
+            IDataObject? data = e.Data;
+            if (data is null || !data.GetDataPresent(DataFormats.FileDrop))
+            {
+                return null;
+            }
+
+            if (data.GetData(DataFormats.FileDrop) is not string[] files)
+            {
+                return null;
+            }
+
+            foreach (string file in files)
+            {
+                if (!string.IsNullOrWhiteSpace(file) &&
+                    file.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(file))
+                {
+                    return file;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed shell data objects.
+        }
+
+        return null;
+    }
+
+    private void OnDragEnter(object? sender, DragEventArgs e)
+    {
+        string? path = GetDropWavPath(e);
+        e.Effect = path is not null ? DragDropEffects.Copy : DragDropEffects.None;
+        _viewer.SetDragHover(path is not null);
+    }
+
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        string? path = GetDropWavPath(e);
+        e.Effect = path is not null ? DragDropEffects.Copy : DragDropEffects.None;
+        _viewer.SetDragHover(path is not null);
+    }
+
+    private void OnDragLeave(object? sender, EventArgs e)
+    {
+        _viewer.SetDragHover(false);
+    }
+
+    private void OnDragDrop(object? sender, DragEventArgs e)
+    {
+        _viewer.SetDragHover(false);
+        string? path = GetDropWavPath(e);
+        if (path is not null)
+        {
+            OpenWave(path);
+        }
+    }
+
+    private void LayoutDashboard()
+    {
+        if (!_constructed || _inLayout || IsDisposed)
         {
             return;
         }
 
-        _tuning = StudioSettingsStore.Sanitize(dialog.Result);
-        StudioSettingsStore.Save(_tuning);
-        _session.Apply(_tuning);
-        ShowStatusOverride(
-            UiStrings.Pick(_lang, "Advanced settings applied", "高级设置已应用"),
-            _theme.LiveGreen,
-            2500);
+        _inLayout = true;
+        try
+        {
+            float s = DeviceDpi / 96f;
+            int width = ClientSize.Width;
+            int height = ClientSize.Height;
+            if (width <= 0 || height <= 0)
+            {
+                return;
+            }
+
+            bool twoRow = width / s < 1180f;
+            int headerH = S(twoRow ? 104 : 62, s);
+            _header.TwoRow = twoRow;
+            _header.SetBounds(0, 0, width, headerH);
+            LayoutHeader(twoRow, s);
+
+            int y = headerH;
+            if (_banner.Visible)
+            {
+                int bannerPad = S(14, s);
+                int bannerH = S(30, s);
+                _banner.SetBounds(bannerPad, y + S(6, s), Math.Max(10, width - bannerPad * 2), bannerH);
+                y += bannerH + S(12, s);
+            }
+            else
+            {
+                y += S(8, s);
+            }
+
+            int pad = S(12, s);
+            int gap = S(10, s);
+            int bottomPad = pad;
+            int availH = Math.Max(0, height - y - bottomPad);
+            int contentBottom = height - bottomPad;
+
+            int sidebarPreferred = (int)Math.Round(Math.Clamp(width * 0.25, 330.0 * s, 380.0 * s));
+            int maxSidebar = width - pad * 2 - gap - S(560, s);
+            int sidebarW = sidebarPreferred;
+            if (maxSidebar > 0)
+            {
+                sidebarW = Math.Min(sidebarW, maxSidebar);
+            }
+
+            sidebarW = Math.Clamp(sidebarW, Math.Min(S(220, s), Math.Max(1, width / 2)), Math.Max(1, width / 2));
+            _panelHost.SetBounds(pad, y, sidebarW, Math.Max(0, contentBottom - y));
+
+            int mainX = pad + sidebarW + gap;
+            int mainW = width - mainX - pad;
+            if (mainW < S(120, s) || availH < S(120, s))
+            {
+                _viewer.SetBounds(0, 0, 0, 0);
+                _diagnosticsPanel.SetBounds(0, 0, 0, 0);
+                _telemetry.SetBounds(0, 0, 0, 0);
+                _spectrum.SetBounds(0, 0, 0, 0);
+                return;
+            }
+
+            int spectrumH = (int)Math.Round(Math.Clamp(availH * 0.30, 168.0 * s, 264.0 * s));
+            spectrumH = Math.Min(spectrumH, Math.Max(S(110, s), availH / 2));
+            int topH = Math.Max(0, availH - spectrumH - gap);
+            if (topH < S(90, s))
+            {
+                topH = Math.Max(0, availH - gap - S(120, s));
+                spectrumH = Math.Max(0, availH - topH - gap);
+            }
+
+            int telemetryW = (int)Math.Round(Math.Clamp(mainW * 0.31, 258.0 * s, 326.0 * s));
+            int minViewerW = S(320, s);
+            if (mainW - telemetryW - gap < minViewerW)
+            {
+                telemetryW = Math.Max(S(200, s), mainW - gap - minViewerW);
+            }
+
+            if (mainW - telemetryW - gap < S(120, s))
+            {
+                telemetryW = Math.Max(0, (mainW - gap) / 3);
+            }
+
+            int viewerW = Math.Max(0, mainW - telemetryW - gap);
+            int rightX = mainX + viewerW + gap;
+
+            _viewer.SetBounds(mainX, y, viewerW, topH);
+            _spectrum.SetBounds(mainX, y + topH + gap, mainW, Math.Max(0, availH - topH - gap));
+
+            int diagH = (int)Math.Round(Math.Clamp(topH * 0.38, 118.0 * s, 236.0 * s));
+            if (topH - diagH - gap < S(128, s))
+            {
+                diagH = Math.Max(0, topH - gap - S(128, s));
+            }
+
+            if (diagH < S(72, s))
+            {
+                diagH = 0;
+            }
+
+            _diagnosticsPanel.Visible = diagH > 0;
+            _diagnosticsPanel.SetBounds(rightX, y, telemetryW, diagH);
+            _telemetry.SetBounds(
+                rightX,
+                y + (diagH > 0 ? diagH + gap : 0),
+                telemetryW,
+                Math.Max(0, topH - (diagH > 0 ? diagH + gap : 0)));
+        }
+        finally
+        {
+            _inLayout = false;
+        }
+    }
+
+    private void LayoutHeader(bool twoRow, float s)
+    {
+        int width = _header.ClientSize.Width;
+        int height = _header.ClientSize.Height;
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        int pad = S(14, s);
+        int gap = S(6, s);
+        int groupGap = S(12, s);
+        int btnH = S(28, s);
+        int advH = S(30, s);
+        int comboH = _processCombo.PreferredHeight;
+        Font buttonFont = _fonts.SmallBold;
+
+        int advW = StudioUi.MeasureButtonWidth(_advancedButton.Text, buttonFont, s, minLogical: 104, padLogical: 22);
+        int updW = StudioUi.MeasureButtonWidth(_updateButton.Text, buttonFont, s, minLogical: 94, padLogical: 22);
+        int arcW = StudioUi.MeasureButtonWidth(_archiveButton.Text, buttonFont, s, minLogical: 94, padLogical: 22);
+        int discW = StudioUi.MeasureButtonWidth(_disconnectButton.Text, buttonFont, s, minLogical: 86, padLogical: 18);
+        int connW = StudioUi.MeasureButtonWidth(_connectButton.Text, buttonFont, s, minLogical: 72, padLogical: 18);
+        int refW = StudioUi.MeasureButtonWidth(_refreshButton.Text, buttonFont, s, minLogical: 78, padLogical: 18);
+
+        if (twoRow)
+        {
+            int topH = S(56, s);
+            int tx = width - pad;
+            _advancedButton.SetBounds(tx - advW, (topH - advH) / 2, advW, advH);
+            tx -= advW + gap;
+            _updateButton.SetBounds(tx - updW, (topH - advH) / 2, updW, advH);
+            tx -= updW + gap;
+            _archiveButton.SetBounds(tx - arcW, (topH - advH) / 2, arcW, advH);
+            tx -= arcW;
+            _header.BrandLimit = tx - S(10, s);
+
+            int rowTop = S(58, s);
+            int rowH = Math.Max(btnH, height - rowTop - S(2, s));
+            int y = rowTop + (rowH - btnH) / 2;
+            int x = width - pad;
+
+            _disconnectButton.SetBounds(x - discW, y, discW, btnH);
+            x -= discW + gap;
+            _connectButton.SetBounds(x - connW, y, connW, btnH);
+            x -= connW + gap;
+            _refreshButton.SetBounds(x - refW, y, refW, btnH);
+            x -= refW + gap;
+
+            int comboTargetRight = x;
+            string status = _header.StatusText;
+            int statusW = Math.Max(S(78, s), MeasurePillWidth(status, s) + S(28, s));
+            statusW = Math.Min(statusW, Math.Max(S(70, s), width / 3));
+            _header.StatusBounds = new Rectangle(pad, y, statusW, btnH);
+
+            int comboX = pad + statusW + S(8, s);
+            int comboW = Math.Max(S(100, s), comboTargetRight - comboX);
+            _processCombo.SetBounds(comboX, y + (btnH - comboH) / 2, comboW, comboH);
+        }
+        else
+        {
+            int brandRight = Math.Min(S(340, s), Math.Max(S(180, s), width / 4));
+            _header.BrandLimit = brandRight;
+            int y = (height - btnH) / 2;
+            int toolY = (height - advH) / 2;
+            int x = width - pad;
+
+            _advancedButton.SetBounds(x - advW, toolY, advW, advH);
+            x -= advW + gap;
+            _updateButton.SetBounds(x - updW, toolY, updW, advH);
+            x -= updW + gap;
+            _archiveButton.SetBounds(x - arcW, toolY, arcW, advH);
+            x -= arcW + groupGap;
+
+            _disconnectButton.SetBounds(x - discW, y, discW, btnH);
+            x -= discW + gap;
+            _connectButton.SetBounds(x - connW, y, connW, btnH);
+            x -= connW + gap;
+            _refreshButton.SetBounds(x - refW, y, refW, btnH);
+            x -= refW + gap;
+
+            int comboTargetRight = x;
+            string status = _header.StatusText;
+            int statusW = Math.Max(S(82, s), MeasurePillWidth(status, s) + S(28, s));
+            statusW = Math.Min(statusW, S(150, s));
+            _header.StatusBounds = new Rectangle(brandRight, y, statusW, btnH);
+
+            int comboX = brandRight + statusW + gap;
+            int comboW = Math.Max(S(120, s), comboTargetRight - comboX);
+            _processCombo.SetBounds(comboX, y + (btnH - comboH) / 2, comboW, comboH);
+        }
+    }
+
+    private int MeasurePillWidth(string text, float s)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return 0;
+        }
+
+        return TextRenderer.MeasureText(text, _fonts.SmallBold).Width;
+    }
+
+    private sealed record ProcessItem(int Pid, string Display)
+    {
+        public override string ToString() => Display;
     }
 
     /// <summary>
-    /// Compact rounded status pill with a semantic LED dot for the console header.
+    /// Branded dashboard header with gradient backdrop and custom-painted connection status pill.
     /// </summary>
-    private sealed class StatusPill : Control
+    private sealed class StudioHeader : Control
     {
-        private UiTheme _theme = StudioUi.CreateDarkTheme();
-        private Color _parentBack = StudioUi.DarkBaseBack;
-        private Color _dotColor = Color.Gray;
-        private string _status = string.Empty;
+        private readonly UiTheme _theme;
+        private readonly UiFontSet _fonts;
+        private readonly Font _brandFont;
+        private readonly Font _subFont;
 
-        public StatusPill()
+        private string _title = string.Empty;
+        private string _subtitle = string.Empty;
+        private string _statusText = string.Empty;
+        private Color _statusColor;
+        private Rectangle _statusBounds;
+        private int _brandLimit;
+        private bool _twoRow;
+
+        public StudioHeader(UiTheme theme, UiFontSet fonts, Font brandFont, Font subFont)
         {
+            _theme = theme;
+            _fonts = fonts;
+            _brandFont = brandFont;
+            _subFont = subFont;
+            _statusColor = theme.TextMuted;
+
             SetStyle(
                 ControlStyles.UserPaint |
                 ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer |
                 ControlStyles.ResizeRedraw,
                 true);
+            BackColor = theme.CardBack;
             TabStop = false;
         }
 
-        public void ApplyTheme(UiTheme theme, Font font, Color parentBack)
+        public string Title
         {
-            _theme = theme;
-            _parentBack = parentBack;
-            Font = font;
-            BackColor = parentBack;
-            ForeColor = theme.TextPrimary;
-            Invalidate();
+            get => _title;
+            set
+            {
+                if (!string.Equals(_title, value, StringComparison.Ordinal))
+                {
+                    _title = value;
+                    Invalidate();
+                }
+            }
         }
 
-        public void UpdateStatus(string text, Color dotColor)
+        public string Subtitle
         {
-            _status = text ?? string.Empty;
-            _dotColor = dotColor;
-            AccessibleName = _status;
-            Invalidate();
+            get => _subtitle;
+            set
+            {
+                if (!string.Equals(_subtitle, value, StringComparison.Ordinal))
+                {
+                    _subtitle = value;
+                    Invalidate();
+                }
+            }
+        }
+
+        public string StatusText
+        {
+            get => _statusText;
+            set
+            {
+                if (!string.Equals(_statusText, value, StringComparison.Ordinal))
+                {
+                    _statusText = value;
+                    Invalidate();
+                }
+            }
+        }
+
+        public Color StatusColor
+        {
+            get => _statusColor;
+            set
+            {
+                if (_statusColor != value)
+                {
+                    _statusColor = value;
+                    Invalidate();
+                }
+            }
+        }
+
+        public Rectangle StatusBounds
+        {
+            get => _statusBounds;
+            set
+            {
+                if (_statusBounds != value)
+                {
+                    _statusBounds = value;
+                    Invalidate();
+                }
+            }
+        }
+
+        public int BrandLimit
+        {
+            get => _brandLimit;
+            set
+            {
+                if (_brandLimit != value)
+                {
+                    _brandLimit = value;
+                    Invalidate();
+                }
+            }
+        }
+
+        public bool TwoRow
+        {
+            get => _twoRow;
+            set
+            {
+                if (_twoRow != value)
+                {
+                    _twoRow = value;
+                    Invalidate();
+                }
+            }
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(_parentBack);
-
-            if (Width <= 8 || Height <= 8)
-            {
-                return;
-            }
+            g.Clear(_theme.CardBack);
 
             float s = DeviceDpi / 96f;
-            var pill = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            Color fill = UiTheme.Blend(_theme.InputBack, _dotColor, 0.10);
-            Color border = UiTheme.Blend(_theme.CardBorder, _dotColor, 0.32);
-            StudioUi.FillPill(g, pill, fill, border);
-
-            float dotSize = 7f * s;
-            float dotX = 9f * s;
-            float dotY = (Height - dotSize) * 0.5f;
-            using (var dotBrush = new SolidBrush(_dotColor))
+            using (var gradient = new LinearGradientBrush(
+                new Rectangle(0, 0, Math.Max(2, Width), Math.Max(2, Height)),
+                UiTheme.Blend(_theme.CardBack, _theme.Accent, 0.09),
+                _theme.CardBack,
+                LinearGradientMode.Vertical))
             {
-                g.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
+                g.FillRectangle(gradient, ClientRectangle);
             }
 
-            int textX = (int)Math.Ceiling(dotX + dotSize + 7f * s);
-            var textRect = new Rectangle(textX, 0, Math.Max(8, Width - textX - StudioUi.S(8, s)), Height);
+            using (var accentStrip = new SolidBrush(_theme.Accent))
+            {
+                g.FillRectangle(accentStrip, 0, 0, Math.Max(3, S(3, s)), Height);
+            }
+
+            using (var bottomLine = new Pen(_theme.CardBorder, 1f))
+            {
+                g.DrawLine(bottomLine, 0, Height - 1, Width, Height - 1);
+            }
+
+            int topRowH = _twoRow ? S(56, s) : Height;
+            int logoSize = S(32, s);
+            int logoX = S(14, s);
+            int logoY = Math.Max(0, (topRowH - logoSize) / 2);
+            var logoRect = new RectangleF(logoX + 0.5f, logoY + 0.5f, logoSize - 1f, logoSize - 1f);
+            StudioUi.FillRoundedCard(g, logoRect, _theme.AccentSoft, _theme.Accent, 6f * s);
+
+            float barW = Math.Max(2f, 2.6f * s);
+            float barGap = Math.Max(1.5f, 2.2f * s);
+            float barsTotal = barW * 5f + barGap * 4f;
+            float barsX = logoX + (logoSize - barsTotal) * 0.5f;
+            float barsBase = logoY + logoSize * 0.72f;
+            float[] barHeights = { 0.18f, 0.34f, 0.46f, 0.28f, 0.15f };
+            using (var barsBrush = new SolidBrush(_theme.Accent))
+            {
+                for (int i = 0; i < barHeights.Length; i++)
+                {
+                    float barH = Math.Max(1.5f, logoSize * barHeights[i]);
+                    g.FillRectangle(barsBrush, barsX + i * (barW + barGap), barsBase - barH, barW, barH);
+                }
+            }
+
+            int titleX = logoX + logoSize + S(12, s);
+            int brandRight = _brandLimit > titleX ? _brandLimit : Width - S(14, s);
+            int brandW = Math.Max(S(40, s), brandRight - titleX);
+            int titleY = logoY + S(1, s);
+            int titleH = S(20, s);
             TextRenderer.DrawText(
                 g,
-                _status,
-                Font,
+                _title,
+                _brandFont,
+                new Rectangle(titleX, titleY, brandW, titleH),
+                _theme.TextPrimary,
+                TextFormatFlags.Left |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis |
+                TextFormatFlags.NoPrefix);
+
+            int subY = titleY + titleH;
+            int subH = Math.Max(S(12, s), topRowH - subY - S(3, s));
+            TextRenderer.DrawText(
+                g,
+                _subtitle,
+                _subFont,
+                new Rectangle(titleX, subY, brandW, subH),
+                _theme.TextMuted,
+                TextFormatFlags.Left |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis |
+                TextFormatFlags.NoPrefix);
+
+            if (_statusBounds.Width > 0 && _statusBounds.Height > 0 && !string.IsNullOrEmpty(_statusText))
+            {
+                var pill = new RectangleF(
+                    _statusBounds.X + 0.5f,
+                    _statusBounds.Y + 0.5f,
+                    Math.Max(2f, _statusBounds.Width - 1f),
+                    Math.Max(2f, _statusBounds.Height - 1f));
+                StudioUi.FillPill(
+                    g,
+                    pill,
+                    UiTheme.Blend(_theme.CardBack, _statusColor, 0.18),
+                    Color.FromArgb(150, _statusColor));
+
+                float dot = Math.Max(4f, 6f * s);
+                float dotX = pill.X + S(8, s);
+                float dotY = pill.Y + (pill.Height - dot) * 0.5f;
+                using (var dotBrush = new SolidBrush(_statusColor))
+                {
+                    g.FillEllipse(dotBrush, dotX, dotY, dot, dot);
+                }
+
+                var textRect = new Rectangle(
+                    (int)Math.Round(dotX + dot + S(4, s)),
+                    (int)Math.Round(pill.Y),
+                    Math.Max(6, (int)Math.Round(pill.Right - (dotX + dot + S(7, s)))),
+                    (int)Math.Round(pill.Height));
+                TextRenderer.DrawText(
+                    g,
+                    _statusText,
+                    _fonts.SmallBold,
+                    textRect,
+                    _statusColor,
+                    TextFormatFlags.Left |
+                    TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.SingleLine |
+                    TextFormatFlags.EndEllipsis |
+                    TextFormatFlags.NoPrefix);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Compact inline banner for connection or local errors.
+    /// </summary>
+    private sealed class StudioBanner : Control
+    {
+        private readonly UiTheme _theme;
+        private readonly UiFontSet _fonts;
+        private string _message = string.Empty;
+
+        public StudioBanner(UiTheme theme, UiFontSet fonts)
+        {
+            _theme = theme;
+            _fonts = fonts;
+            SetStyle(
+                ControlStyles.UserPaint |
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+            BackColor = theme.BaseBack;
+            TabStop = false;
+        }
+
+        public string Message
+        {
+            get => _message;
+            set
+            {
+                string next = value ?? string.Empty;
+                if (!string.Equals(_message, next, StringComparison.Ordinal))
+                {
+                    _message = next;
+                    Invalidate();
+                }
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(_theme.BaseBack);
+
+            float s = DeviceDpi / 96f;
+            var rect = new RectangleF(0.5f, 0.5f, Math.Max(2f, Width - 1.5f), Math.Max(2f, Height - 1.5f));
+            StudioUi.FillRoundedCard(g, rect, _theme.DangerSoft, _theme.DangerRed, 4f * s);
+
+            int iconW = Math.Max(10, StudioUi.S(16, s));
+            TextRenderer.DrawText(
+                g,
+                "!",
+                _fonts.SmallBold,
+                new Rectangle(StudioUi.S(6, s), 0, iconW, Height),
+                _theme.DangerRed,
+                TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine |
+                TextFormatFlags.NoPrefix);
+
+            var textRect = new Rectangle(
+                StudioUi.S(6, s) + iconW + StudioUi.S(2, s),
+                0,
+                Math.Max(10, Width - iconW - StudioUi.S(20, s)),
+                Height);
+            TextRenderer.DrawText(
+                g,
+                _message,
+                _fonts.Small,
                 textRect,
                 _theme.TextPrimary,
                 TextFormatFlags.Left |

@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using SuperDecoder;
@@ -15,6 +16,8 @@ internal static class V2FeatureChecks
         RetentionAndStorageChecks(check);
         TuningChangeChecks(check);
         ReprocessChecks(check);
+        CwRobustnessChecks(check);
+        QuickToolsChecks(check);
         ArchiveAndUiChecks(check);
     }
 
@@ -407,6 +410,196 @@ internal static class V2FeatureChecks
         }
     }
 
+    private static void CwRobustnessChecks(Action<bool, string> check)
+    {
+        // Quiet SDR# audio (tone well below the old absolute envelope gate) with receiver noise.
+        var generator = new Signals(noise: 0.0);
+        generator.Morse(700, 18);
+        float[] samples = generator.Samples();
+        var random = new Random(77);
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float noise = (float)((random.NextDouble() * 2.0 - 1.0) * 0.01);
+            samples[i] = samples[i] * 0.08f + noise;
+        }
+
+        var results = new Results(Mode.CW);
+        var bank = new Bank(Mode.CW, Quality.Balanced, results);
+        foreach (float[] chunk in samples.Chunk(373))
+        {
+            bank.Push(chunk);
+        }
+
+        bank.Flush();
+        Snapshot snapshot = results.Read(0, "USB", "Test", 0, 0, 0, null, false, false, []);
+        Diagnostics diagnostics = bank.Metrics.Read();
+        check(snapshot.Mode == Mode.CW && snapshot.Text.Contains("SOS", StringComparison.Ordinal),
+            $"quiet low-volume CW audio decodes automatically (text=[{snapshot.Text.Trim()}])");
+        check(diagnostics.TrackedMode == Mode.CW && diagnostics.Locked &&
+              Math.Abs(diagnostics.PitchHz - 700) < 30 && Math.Abs(diagnostics.Wpm - 18) < 3,
+            $"CW publishes lock, pitch, speed and SNR diagnostics (mode={diagnostics.TrackedMode}, locked={diagnostics.Locked}, pitch={diagnostics.PitchHz:F0}, wpm={diagnostics.Wpm:F1})");
+    }
+
+    private static int Gray(int gray) => unchecked((int)(0xFF000000u | ((uint)Math.Clamp(gray, 0, 255) * 0x010101u)));
+
+    private static int GrayAt(Snapshot snapshot, int row, int column) =>
+        snapshot.Argb is { } pixels
+            ? (pixels[row * snapshot.Width + column] >> 16) & 255
+            : -1;
+
+    private static int[] FaxTestLine(int width, int blackStart, int blackWidth, int row)
+    {
+        int[] line = new int[width];
+        for (int x = 0; x < width; x++)
+        {
+            bool inBar = blackWidth > 0 &&
+                ((x - blackStart + width) % width) < blackWidth;
+            line[x] = inBar
+                ? Gray(0)
+                : Gray(150 + ((x * 7 + row * 13) % 80));
+        }
+
+        return line;
+    }
+
+    private static void QuickToolsChecks(Action<bool, string> check)
+    {
+        check(new Tuning().QuickCrop && !new Tuning { QuickCrop = false }.QuickCrop &&
+              !StudioSettingsStore.Sanitize(new Tuning { QuickCrop = false }).QuickCrop,
+            "quick crop setting defaults on and survives sanitize");
+
+        // RadioFax quick crop shifts remaining rows up and keeps future rows appended below.
+        var fax = new Results(Mode.Fax120);
+        int[] line = new int[32];
+        for (int y = 0; y < 12; y++)
+        {
+            Array.Fill(line, Gray(y * 20));
+            fax.Line(Mode.Fax120, y, 2048, line);
+        }
+
+        Snapshot beforeCrop = fax.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        int removed = fax.QuickCrop(5);
+        Snapshot afterCrop = fax.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        bool cropRows = afterCrop.Height == 7;
+        for (int r = 0; r < afterCrop.Height && cropRows; r++)
+        {
+            cropRows = GrayAt(afterCrop, r, 0) == (r + 5) * 20;
+        }
+
+        check(removed == 5 && cropRows && beforeCrop.Height == 12 && GrayAt(beforeCrop, 0, 0) == 0,
+            $"fax quick crop removes rows above line and keeps snapshots immutable (removed={removed}, h={afterCrop.Height})");
+
+        Array.Fill(line, Gray(240));
+        fax.Line(Mode.Fax120, 12, 2048, line);
+        Snapshot afterAppend = fax.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        check(afterAppend.Height == 8 && GrayAt(afterAppend, 7, 0) == 240,
+            $"fax quick crop keeps mapping following rows below cropped image (h={afterAppend.Height})");
+
+        int removedAll = fax.QuickCrop(100);
+        Snapshot cleared = fax.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        Array.Fill(line, Gray(77));
+        fax.Line(Mode.Fax120, 13, 2048, line);
+        Snapshot restarted = fax.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        check(removedAll == 8 && cleared.Argb is null && restarted.Height == 1 && GrayAt(restarted, 0, 0) == 77,
+            $"fax quick crop can clear all rows and start again on next line (h={restarted.Height})");
+
+        Array.Fill(line, Gray(33));
+        fax.Line(Mode.Fax120, 0, 2048, line);
+        Snapshot newPage = fax.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        check(newPage.Height == 1 && GrayAt(newPage, 0, 0) == 33,
+            $"fax new page resets quick crop row offset (h={newPage.Height})");
+
+        // RadioFax quick align rotates existing and following rows so the black bar starts at x = 0,
+        // then resets at the next image start (y = 0).
+        const int width = 1000;
+        const int barStart = 300;
+        const int barWidth = 42;
+        var align = new Results(Mode.Fax120);
+        for (int y = 0; y < 16; y++)
+        {
+            align.Line(Mode.Fax120, y, 2048, FaxTestLine(width, barStart, barWidth, y));
+        }
+
+        int shift = align.QuickAlignFax();
+        Snapshot aligned = align.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        bool alignedBar = aligned.Height == 16 && aligned.Width == width;
+        for (int y = 0; y < aligned.Height && alignedBar; y++)
+        {
+            for (int x = 0; x < barWidth && alignedBar; x++)
+            {
+                alignedBar = GrayAt(aligned, y, x) < 20;
+            }
+
+            alignedBar &= GrayAt(aligned, y, barWidth + 5) > 100;
+        }
+
+        check(shift == barStart && alignedBar,
+            $"fax quick align moves black strip to left edge (shift={shift})");
+
+        align.Line(Mode.Fax120, 16, 2048, FaxTestLine(width, barStart, barWidth, 16));
+        Snapshot alignedAppend = align.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        bool followingAligned = alignedAppend.Height == 17;
+        for (int x = 0; x < barWidth && followingAligned; x++)
+        {
+            followingAligned = GrayAt(alignedAppend, 16, x) < 20;
+        }
+
+        check(followingAligned,
+            "fax quick align keeps applying to following scanlines until new image start");
+
+        int[] markerLine = new int[width];
+        Array.Fill(markerLine, Gray(10));
+        markerLine[0] = Gray(10);
+        markerLine[500] = Gray(200);
+        align.Line(Mode.Fax120, 0, 2048, markerLine);
+        Snapshot newfaxPage = align.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        check(newfaxPage.Height == 1 && GrayAt(newfaxPage, 0, 500) == 200,
+            "fax quick align resets when the next image start signal begins a new page");
+
+        // Wrapped black strip detection.
+        var wrapped = new Results(Mode.Fax120);
+        for (int y = 0; y < 12; y++)
+        {
+            wrapped.Line(Mode.Fax120, y, 2048, FaxTestLine(width, width - 30, 42, y));
+        }
+
+        int wrappedShift = wrapped.QuickAlignFax();
+        Snapshot wrappedSnap = wrapped.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        check(wrappedShift == width - 30 && GrayAt(wrappedSnap, 4, 0) < 20 && GrayAt(wrappedSnap, 4, 12) < 20 &&
+              GrayAt(wrappedSnap, 4, barWidth + 3) > 100,
+            $"fax quick align handles black strip wrapped across line boundary (shift={wrappedShift})");
+
+        var uniform = new Results(Mode.Fax120);
+        int[] flat = new int[width];
+        Array.Fill(flat, Gray(120));
+        for (int y = 0; y < 8; y++) uniform.Line(Mode.Fax120, y, 2048, flat);
+        check(uniform.QuickAlignFax() == -1, "fax quick align rejects images without a black bar");
+
+        var sstv = new Results(Mode.Martin1);
+        sstv.Line(Mode.Martin1, 0, 4, FaxTestLine(width, barStart, barWidth, 0));
+        check(sstv.QuickAlignFax() == -1, "quick align is RadioFax-only");
+
+        // Quick crop also works on fixed-height images and resets on a repeated frame.
+        var frame = new Results(Mode.Martin1);
+        int[] frameLine = new int[16];
+        for (int y = 0; y < 4; y++)
+        {
+            Array.Fill(frameLine, Gray(y * 40 + 10));
+            frame.Line(Mode.Martin1, y, 256, frameLine);
+        }
+
+        int frameRemoved = frame.QuickCrop(1);
+        Snapshot croppedFrame = frame.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        check(frameRemoved == 1 && croppedFrame.Height == 255 && GrayAt(croppedFrame, 0, 0) == 50 &&
+              GrayAt(croppedFrame, 2, 0) == 130,
+            $"quick crop compacts fixed-height image rows (h={croppedFrame.Height})");
+        Array.Fill(frameLine, Gray(222));
+        frame.Line(Mode.Martin1, 0, 256, frameLine);
+        Snapshot resetFrame = frame.Read(0, "USB", "SDR#", 0, 0, 0, null, false, true, []);
+        check(resetFrame.Height == 256 && GrayAt(resetFrame, 0, 0) == 222,
+            $"fixed-height new frame resets quick crop (h={resetFrame.Height})");
+    }
+
     private static void ArchiveAndUiChecks(Action<bool, string> check)
     {
         string root = Directory.CreateTempSubdirectory("superdecoder-archive-").FullName;
@@ -459,10 +652,14 @@ internal static class V2FeatureChecks
             using var fonts = new UiFontSet();
             using var dialog = new AdvancedSettingsDialog(
                 StudioUi.CreateDarkTheme(), fonts, UiLanguage.ZhHans,
-                new Tuning { AudioHistorySeconds = 600 });
+                new Tuning { AudioHistorySeconds = 600, QuickCrop = false });
             dialog.CreateControl();
-            check(dialog.Result.AudioHistorySeconds == 600,
-                "advanced settings dialog exposes audio retention value");
+            CheckBox? quickCropCheck = typeof(AdvancedSettingsDialog)
+                .GetField("_quickCropCheck", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?.GetValue(dialog) as CheckBox;
+            check(dialog.Result.AudioHistorySeconds == 600 && dialog.Result.QuickCrop == false &&
+                  quickCropCheck is { Checked: false },
+                "advanced settings dialog exposes quick crop toggle and audio retention value");
         }
         catch (Exception ex)
         {

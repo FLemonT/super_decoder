@@ -10,10 +10,13 @@ internal sealed class BridgePanel : UserControl
     private const int PollIntervalMs = 150;
 
     private enum Language { En, Zh }
-    private enum Notice { None, AppMissing, LaunchFailed }
+    private enum Notice { None, AppMissing, LaunchFailed, TvRateUnsupported }
 
     private readonly BridgeServer server;
     private readonly Func<(long Frequency, string Detector)> readTuning;
+    private readonly BridgeServer? tvServer;
+    private readonly Func<long>? readCenterFrequency;
+    private readonly Func<bool>? tvRateUnsupported;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = PollIntervalMs };
     private readonly Label titleLabel = new();
     private readonly Label statusLabel = new();
@@ -28,14 +31,24 @@ internal sealed class BridgePanel : UserControl
     private Language language;
     private Notice notice;
     private bool lastConnected;
+    private bool lastTvConnected;
     private long lastDrops = -1;
-    private bool lastRunning;
+    private bool lastAllRunning;
+    private bool lastAnyRunning;
     private bool inTick;
 
-    public BridgePanel(BridgeServer server, Func<(long Frequency, string Detector)> readTuning)
+    public BridgePanel(
+        BridgeServer server,
+        Func<(long Frequency, string Detector)> readTuning,
+        BridgeServer? tvServer = null,
+        Func<long>? readCenterFrequency = null,
+        Func<bool>? tvRateUnsupported = null)
     {
         this.server = server ?? throw new ArgumentNullException(nameof(server));
         this.readTuning = readTuning ?? throw new ArgumentNullException(nameof(readTuning));
+        this.tvServer = tvServer;
+        this.readCenterFrequency = readCenterFrequency;
+        this.tvRateUnsupported = tvRateUnsupported;
         language = DetectLanguage();
 
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -146,8 +159,8 @@ internal sealed class BridgePanel : UserControl
         ConfigureButton(startButton, 0);
         ConfigureButton(stopButton, 1);
         ConfigureButton(launchButton, 2);
-        startButton.Click += (_, _) => { server.Start(); RefreshState(force: true); };
-        stopButton.Click += (_, _) => { server.Stop(); RefreshState(force: true); };
+        startButton.Click += (_, _) => { server.Start(); tvServer?.Start(); RefreshState(force: true); };
+        stopButton.Click += (_, _) => { server.Stop(); tvServer?.Stop(); RefreshState(force: true); };
         launchButton.Click += (_, _) => LaunchApp();
 
         buttons.Controls.Add(startButton, 0, 0);
@@ -193,7 +206,8 @@ internal sealed class BridgePanel : UserControl
 
     private void ApplyLanguage()
     {
-        titleLabel.Text = Pick("Super Decoder Connector", "超级解码器连接器");
+        // Keep the installed plug-in name exact in both languages; the app stays Super Decoder.
+        titleLabel.Text = "Super Decoder Connector";
         languageButton.Text = language == Language.En ? "中文" : "EN";
         startButton.Text = Pick("Start", "开始");
         stopButton.Text = Pick("Stop", "停止");
@@ -208,6 +222,7 @@ internal sealed class BridgePanel : UserControl
         {
             Notice.AppMissing => Pick("SuperDecoder.exe was not found in the App folder.", "App 文件夹中未找到 SuperDecoder.exe。"),
             Notice.LaunchFailed => Pick("Unable to launch SuperDecoder.exe.", "无法启动 SuperDecoder.exe。"),
+            Notice.TvRateUnsupported => Pick("TV wideband requires 1–12 MS/s IQ rate.", "电视宽带需要 1–12 MS/s 的 IQ 采样率。"),
             _ => string.Empty,
         };
     }
@@ -216,27 +231,51 @@ internal sealed class BridgePanel : UserControl
     {
         if (IsDisposed || Disposing) return;
 
-        bool isConnected = server.Connected;
-        if (force || isConnected != lastConnected)
+        bool audioConnected = server.Connected;
+        bool tvConnected = tvServer?.Connected == true;
+        if (force || audioConnected != lastConnected || tvConnected != lastTvConnected)
         {
-            lastConnected = isConnected;
-            statusLabel.Text = Pick("Status: ", "状态: ") +
-                (isConnected ? Pick("Connected", "已连接") : Pick("Not connected", "未连接"));
+            lastConnected = audioConnected;
+            lastTvConnected = tvConnected;
+            string detail = (audioConnected, tvConnected) switch
+            {
+                (true, true) => Pick("Connected (Audio + TV)", "已连接 (音频 + 电视)"),
+                (true, false) => tvServer != null ? Pick("Connected (Audio)", "已连接 (音频)") : Pick("Connected", "已连接"),
+                (false, true) => Pick("Connected (TV Wideband)", "已连接 (电视宽带)"),
+                _ => Pick("Not connected", "未连接"),
+            };
+            statusLabel.Text = Pick("Status: ", "状态: ") + detail;
         }
 
-        long dropCount = server.Drops;
+        if (tvConnected && tvRateUnsupported?.Invoke() == true)
+        {
+            if (notice == Notice.None)
+            {
+                notice = Notice.TvRateUnsupported;
+                UpdateNotice();
+            }
+        }
+        else if (notice == Notice.TvRateUnsupported)
+        {
+            notice = Notice.None;
+            UpdateNotice();
+        }
+
+        long dropCount = server.Drops + (tvServer?.Drops ?? 0);
         if (force || dropCount != lastDrops)
         {
             lastDrops = dropCount;
             dropsLabel.Text = Pick("Dropped: ", "丢帧: ") + dropCount.ToString("N0", CultureInfo.InvariantCulture);
         }
 
-        bool running = server.IsRunning;
-        if (force || running != lastRunning)
+        bool allRunning = server.IsRunning && (tvServer == null || tvServer.IsRunning);
+        bool anyRunning = server.IsRunning || (tvServer?.IsRunning == true);
+        if (force || allRunning != lastAllRunning || anyRunning != lastAnyRunning)
         {
-            lastRunning = running;
-            startButton.Enabled = !running;
-            stopButton.Enabled = running;
+            lastAllRunning = allRunning;
+            lastAnyRunning = anyRunning;
+            startButton.Enabled = !allRunning;
+            stopButton.Enabled = anyRunning;
         }
     }
 
@@ -254,6 +293,18 @@ internal sealed class BridgePanel : UserControl
             catch
             {
                 // The host may be tearing down; keep the status UI alive.
+            }
+
+            if (tvServer != null && readCenterFrequency != null)
+            {
+                try
+                {
+                    tvServer.SetTuning(readCenterFrequency(), BridgeProtocol.TvDetector);
+                }
+                catch
+                {
+                    // The host may be tearing down; keep the status UI alive.
+                }
             }
             RefreshState(force: false);
         }

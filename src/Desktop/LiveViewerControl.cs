@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
@@ -22,6 +23,8 @@ internal sealed class LiveViewerControl : Panel
     private readonly ActionButton _oneButton;
     private readonly ActionButton _zoomOutButton;
     private readonly ActionButton _zoomInButton;
+    private readonly ActionButton _quickCropButton;
+    private readonly ActionButton _quickAlignButton;
     private readonly ActionButton _copyImageButton;
     private readonly ActionButton _wrapButton;
     private readonly ActionButton _fontDownButton;
@@ -40,6 +43,22 @@ internal sealed class LiveViewerControl : Panel
     private bool _userPinnedView;
     private bool _inLayout;
     private bool _dragHover;
+    private bool _quickCropEnabled = true;
+    private bool _hadImage;
+    private long _lastImageRevision;
+    private long _cropLineRevision;
+    private Mode _currentMode = Mode.Auto;
+    private int _currentFaxLpm;
+    private bool _isTvMode;
+    private bool _promptingCropTime;
+    private string _lastQuickCropTooltip = string.Empty;
+
+    private bool AllowQuickCrop => _quickCropEnabled && !_isTvMode;
+    private bool AllowQuickAlign => !_isTvMode && IsFaxMode(_currentMode);
+    private bool CanSelectExactCropTime => AllowQuickCrop && _canvas.HasImage && _currentFaxLpm > 0;
+
+    public event Func<int, int>? QuickCropRequested;
+    public event Func<int>? QuickAlignRequested;
 
     public LiveViewerControl(UiTheme theme, UiFontSet fonts, UiLanguage lang)
     {
@@ -64,8 +83,10 @@ internal sealed class LiveViewerControl : Panel
             using var pen = new Pen(_theme.CardBorder, 1f);
             e.Graphics.DrawLine(pen, 0, _toolbar.Height - 1, _toolbar.Width, _toolbar.Height - 1);
         };
-        _canvas = new PanZoomCanvas(theme, fonts);
+        _canvas = new PanZoomCanvas(theme, fonts) { QuickCropEnabled = true };
         _canvas.ZoomChanged += (_, _) => UpdateToolbarState();
+        _canvas.CropRowChanged += (_, _) => _cropLineRevision = _lastImageRevision;
+        _canvas.CropTimeInputRequested += (_, _) => PromptExactCropTime();
 
         _imageTab = CreateButton(ButtonKind.Subtle);
         _textTab = CreateButton(ButtonKind.Subtle);
@@ -73,6 +94,8 @@ internal sealed class LiveViewerControl : Panel
         _oneButton = CreateButton(ButtonKind.Default);
         _zoomOutButton = CreateButton(ButtonKind.Default);
         _zoomInButton = CreateButton(ButtonKind.Default);
+        _quickCropButton = CreateButton(ButtonKind.Default);
+        _quickAlignButton = CreateButton(ButtonKind.Default);
         _copyImageButton = CreateButton(ButtonKind.Default);
         _wrapButton = CreateButton(ButtonKind.Subtle);
         _fontDownButton = CreateButton(ButtonKind.Default);
@@ -97,6 +120,16 @@ internal sealed class LiveViewerControl : Panel
         _oneButton.Click += (_, _) => { _canvas.SetOneToOne(); UpdateToolbarState(); };
         _zoomOutButton.Click += (_, _) => { _canvas.StepZoom(1f / 1.25f); UpdateToolbarState(); };
         _zoomInButton.Click += (_, _) => { _canvas.StepZoom(1.25f); UpdateToolbarState(); };
+        _quickCropButton.Click += (_, _) => RequestQuickCrop();
+        _quickCropButton.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Right &&
+                _quickCropButton.ClientRectangle.Contains(e.Location))
+            {
+                PromptExactCropTime();
+            }
+        };
+        _quickAlignButton.Click += (_, _) => RequestQuickAlign();
         _copyImageButton.Click += (_, _) => CopyImage();
         _wrapButton.Click += (_, _) => ToggleWordWrap();
         _fontDownButton.Click += (_, _) => AdjustTextFont(-1f);
@@ -106,7 +139,8 @@ internal sealed class LiveViewerControl : Panel
         _toolbar.Controls.AddRange(new Control[]
         {
             _imageTab, _textTab,
-            _fitButton, _oneButton, _zoomOutButton, _zoomInButton, _copyImageButton,
+            _fitButton, _oneButton, _zoomOutButton, _zoomInButton,
+            _quickCropButton, _quickAlignButton, _copyImageButton,
             _wrapButton, _fontDownButton, _fontUpButton, _copyTextButton,
             _infoLabel
         });
@@ -137,9 +171,73 @@ internal sealed class LiveViewerControl : Panel
         UpdateToolbarState();
     }
 
+    public void SetQuickCropEnabled(bool enabled)
+    {
+        _quickCropEnabled = enabled;
+        _canvas.QuickCropEnabled = AllowQuickCrop;
+        _canvas.CropTimeInputEnabled = AllowQuickCrop && _currentFaxLpm > 0;
+        if (!AllowQuickCrop)
+        {
+            _canvas.ResetCropLine();
+            _cropLineRevision = _lastImageRevision;
+        }
+
+        UpdateViewControls();
+        UpdateToolbarState();
+    }
+
     public void UpdateSnapshot(Snapshot snapshot)
     {
-        _canvas.SetImage(snapshot.Argb, snapshot.Width, snapshot.Height);
+        bool isTv = ModeRules.IsTv(snapshot.Mode);
+        bool tvChanged = isTv != _isTvMode;
+        bool wasAlignAllowed = AllowQuickAlign;
+        int faxLpm = TryGetFaxLpm(snapshot.Mode, out int detectedLpm) ? detectedLpm : 0;
+        bool faxLpmChanged = faxLpm != _currentFaxLpm;
+        _currentMode = snapshot.Mode;
+        _currentFaxLpm = faxLpm;
+        _isTvMode = isTv;
+        bool alignVisibilityChanged = AllowQuickAlign != wasAlignAllowed;
+
+        if (tvChanged || alignVisibilityChanged)
+        {
+            if (tvChanged)
+            {
+                _canvas.QuickCropEnabled = AllowQuickCrop;
+                if (!AllowQuickCrop)
+                {
+                    _canvas.ResetCropLine();
+                    _cropLineRevision = _lastImageRevision;
+                }
+            }
+
+            UpdateViewControls();
+        }
+
+        if (tvChanged || faxLpmChanged)
+        {
+            _canvas.CropTimeInputEnabled = AllowQuickCrop && _currentFaxLpm > 0;
+            UpdateQuickCropTooltip();
+            if (faxLpmChanged)
+            {
+                _canvas.Invalidate();
+            }
+        }
+
+        bool valid = snapshot.Argb is not null && snapshot.Width > 0 && snapshot.Height > 0;
+        long revision = valid ? snapshot.ImageRevision : 0;
+        if (!valid || !_hadImage || (!isTv && revision != _lastImageRevision))
+        {
+            _canvas.ResetCropLine();
+            _cropLineRevision = revision;
+        }
+
+        _hadImage = valid;
+        _lastImageRevision = revision;
+
+        bool liveTv = isTv && (snapshot.Running || snapshot.Importing);
+        _canvas.SetLiveTvFastScale(liveTv);
+        _canvas.SetImage(snapshot.Argb, snapshot.Width, snapshot.Height, revision, forceRefresh: liveTv);
+        _canvas.SetProvisional(valid && snapshot.Provisional, ProvisionalHintText());
         _hasImage = _canvas.HasImage;
 
         UpdateText(snapshot.Text ?? string.Empty);
@@ -153,7 +251,8 @@ internal sealed class LiveViewerControl : Panel
 
         if (!_userPinnedView)
         {
-            bool preferText = UiStrings.IsTextMode(snapshot.Mode);
+            bool preferText = UiStrings.IsTextMode(snapshot.Mode) ||
+                              snapshot.Mode is Mode.RttyAuto or Mode.BpskAuto or Mode.Ft8 or Mode.Ft4;
             bool showText;
             if (hasText && !hasImage)
             {
@@ -251,6 +350,9 @@ internal sealed class LiveViewerControl : Panel
 
     private string T(string en, string zh) => UiStrings.Pick(_lang, en, zh);
 
+    private string ProvisionalHintText() =>
+        T("Free-run preview · not locked", "自由预览 · 未锁定同步");
+
     private ActionButton CreateButton(ButtonKind kind)
     {
         var button = new ActionButton
@@ -271,6 +373,8 @@ internal sealed class LiveViewerControl : Panel
         _zoomOutButton.Text = "−";
         _zoomInButton.Text = "+";
         _copyImageButton.Text = UiStrings.BtnCopyImage(_lang);
+        _quickCropButton.Text = UiStrings.BtnQuickCrop(_lang);
+        _quickAlignButton.Text = UiStrings.BtnQuickAlign(_lang);
         _wrapButton.Text = UiStrings.BtnWrap(_lang);
         _fontDownButton.Text = "A−";
         _fontUpButton.Text = "A+";
@@ -287,6 +391,10 @@ internal sealed class LiveViewerControl : Panel
         _toolTip.SetToolTip(_zoomOutButton, T("Zoom out", "缩小"));
         _toolTip.SetToolTip(_zoomInButton, T("Zoom in", "放大"));
         _toolTip.SetToolTip(_copyImageButton, T("Copy image to clipboard", "复制图像到剪贴板"));
+        UpdateQuickCropTooltip();
+        _toolTip.SetToolTip(_quickAlignButton, UiStrings.TooltipQuickAlign(_lang));
+        _canvas.SetCropTitleFormatter(FormatCropLineTitle);
+        _canvas.SetProvisional(_canvas.IsProvisional, ProvisionalHintText());
         _toolTip.SetToolTip(_wrapButton, T("Toggle word wrap", "切换自动换行"));
         _toolTip.SetToolTip(_fontDownButton, T("Smaller text", "减小字号"));
         _toolTip.SetToolTip(_fontUpButton, T("Larger text", "增大字号"));
@@ -325,7 +433,11 @@ internal sealed class LiveViewerControl : Panel
         _oneButton.Visible = !text;
         _zoomOutButton.Visible = !text;
         _zoomInButton.Visible = !text;
+        _quickCropButton.Visible = !text && AllowQuickCrop;
+        _quickAlignButton.Visible = !text && AllowQuickAlign;
         _copyImageButton.Visible = !text;
+        _canvas.QuickCropEnabled = AllowQuickCrop;
+        _canvas.CropTimeInputEnabled = AllowQuickCrop && _currentFaxLpm > 0;
 
         _wrapButton.Visible = text;
         _fontDownButton.Visible = text;
@@ -352,6 +464,8 @@ internal sealed class LiveViewerControl : Panel
         _oneButton.Enabled = hasImage;
         _zoomOutButton.Enabled = hasImage;
         _zoomInButton.Enabled = hasImage;
+        _quickCropButton.Enabled = hasImage && AllowQuickCrop;
+        _quickAlignButton.Enabled = hasImage && AllowQuickAlign;
         _copyImageButton.Enabled = hasImage;
         _copyTextButton.Enabled = hasText;
 
@@ -468,6 +582,152 @@ internal sealed class LiveViewerControl : Panel
         UpdateToolbarState();
     }
 
+    private void RequestQuickCrop()
+    {
+        if (!AllowQuickCrop || !_canvas.HasImage)
+        {
+            return;
+        }
+
+        int row = Math.Clamp(_canvas.CropRow, 0, _canvas.ImageHeight);
+        if (row <= 0 || !_canvas.HasSelectedCropRow)
+        {
+            return;
+        }
+
+        if (_cropLineRevision != _lastImageRevision)
+        {
+            _canvas.ResetCropLine();
+            _cropLineRevision = _lastImageRevision;
+            return;
+        }
+
+        int removed = QuickCropRequested?.Invoke(row) ?? 0;
+        if (removed > 0)
+        {
+            _canvas.ResetCropLine();
+            _cropLineRevision = _lastImageRevision;
+        }
+    }
+
+    private void PromptExactCropTime()
+    {
+        if (_promptingCropTime || !CanSelectExactCropTime)
+        {
+            return;
+        }
+
+        int lpm = _currentFaxLpm;
+        int maxRows = _canvas.ImageHeight;
+        if (lpm <= 0 || maxRows <= 0)
+        {
+            return;
+        }
+
+        long openedRevision = _lastImageRevision;
+        int initialRow = Math.Clamp(_canvas.CropRow, 0, maxRows);
+
+        _promptingCropTime = true;
+        try
+        {
+            using var dialog = new CropTimeDialog(_theme, _fonts, _lang, initialRow, maxRows, lpm);
+            IWin32Window owner = FindForm() ?? (IWin32Window)this;
+            if (dialog.ShowDialog(owner) != DialogResult.OK)
+            {
+                return;
+            }
+
+            if (IsDisposed || Disposing || !AllowQuickCrop || !_canvas.HasImage)
+            {
+                return;
+            }
+
+            // Avoid applying a stale line to a newer page or changed LPM.
+            if (_lastImageRevision != openedRevision || _currentFaxLpm != lpm)
+            {
+                return;
+            }
+
+            int targetRow = Math.Clamp(dialog.SelectedRow, 0, _canvas.ImageHeight);
+            _canvas.SetCropRow(targetRow);
+            _cropLineRevision = _lastImageRevision;
+        }
+        finally
+        {
+            _promptingCropTime = false;
+        }
+    }
+
+    private void UpdateQuickCropTooltip()
+    {
+        string tooltip = _currentFaxLpm > 0
+            ? T(
+                "Remove decoded image rows above the crop line (right-click to enter relative seconds)",
+                "删除裁剪线上方已解码的图像行（右键点击可输入相对秒数）")
+            : UiStrings.TooltipQuickCrop(_lang);
+
+        if (!string.Equals(_lastQuickCropTooltip, tooltip, StringComparison.Ordinal))
+        {
+            _lastQuickCropTooltip = tooltip;
+            _toolTip.SetToolTip(_quickCropButton, tooltip);
+        }
+    }
+
+    private string FormatCropLineTitle(int row)
+    {
+        if (_currentFaxLpm <= 0)
+        {
+            return UiStrings.CropLineTitle(_lang, row);
+        }
+
+        string duration = FormatRelativeDuration(row * 60.0 / _currentFaxLpm);
+        string unit = row == 1 ? "row" : "rows";
+        return T(
+            $"Remove above · {row} {unit} · +{duration}",
+            $"删除此线以上 · {row} 行 · +{duration}");
+    }
+
+    private static string FormatRelativeDuration(double seconds)
+    {
+        double clamped = double.IsFinite(seconds) ? Math.Max(0.0, seconds) : 0.0;
+        long totalTenths = (long)Math.Round(clamped * 10.0, MidpointRounding.AwayFromZero);
+        long tenths = totalTenths % 10;
+        long totalSec = totalTenths / 10;
+        long sec = totalSec % 60;
+        long totalMin = totalSec / 60;
+        long min = totalMin % 60;
+        long hours = totalMin / 60;
+        return hours > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{hours:D2}:{min:D2}:{sec:D2}.{tenths}")
+            : string.Create(CultureInfo.InvariantCulture, $"{min:D2}:{sec:D2}.{tenths}");
+    }
+
+    private static bool TryGetFaxLpm(Mode mode, out int lpm)
+    {
+        lpm = mode switch
+        {
+            Mode.Fax60 => 60,
+            Mode.Fax90 => 90,
+            Mode.Fax120 => 120,
+            Mode.Fax240 => 240,
+            _ => 0
+        };
+        return lpm > 0;
+    }
+
+    private void RequestQuickAlign()
+    {
+        if (!_canvas.HasImage || !AllowQuickAlign)
+        {
+            return;
+        }
+
+        QuickAlignRequested?.Invoke();
+    }
+
+    private static bool IsFaxMode(Mode mode) =>
+        mode is Mode.Fax60 or Mode.Fax90 or Mode.Fax120 or Mode.Fax240 or Mode.FaxAuto;
+
     private void CopyImage()
     {
         try
@@ -546,7 +806,15 @@ internal sealed class LiveViewerControl : Panel
         int btnH = StudioUi.S(28, s);
         int y = Math.Max(0, (th - btnH - StudioUi.S(2, s)) / 2);
         Font btnFont = _fonts.SmallBold;
+        bool showCrop = !_showingText && AllowQuickCrop;
+        bool showAlign = !_showingText && AllowQuickAlign;
 
+        string fullFitText = UiStrings.BtnFit(_lang);
+        string compactFitText = T("Fit", "适应");
+        string fullCropText = UiStrings.BtnQuickCrop(_lang);
+        string compactCropText = T("Crop", "裁剪");
+        string fullAlignText = UiStrings.BtnQuickAlign(_lang);
+        string compactAlignText = T("Align", "对齐");
         string fullCopyText = _showingText ? UiStrings.BtnCopyText(_lang) : UiStrings.BtnCopyImage(_lang);
         string compactCopyText = UiStrings.BtnCopy(_lang);
 
@@ -554,23 +822,28 @@ internal sealed class LiveViewerControl : Panel
         int groupGap = StudioUi.S(10, s);
         int imgTabW = StudioUi.MeasureButtonWidth(_imageTab.Text, btnFont, s, minLogical: 56, padLogical: 16);
         int txtTabW = StudioUi.MeasureButtonWidth(_textTab.Text, btnFont, s, minLogical: 52, padLogical: 16);
-        int fitW = StudioUi.MeasureButtonWidth(_fitButton.Text, btnFont, s, minLogical: 46, padLogical: 14);
+        int fitW = StudioUi.MeasureButtonWidth(fullFitText, btnFont, s, minLogical: 46, padLogical: 14);
         int oneW = StudioUi.S(40, s);
         int stepW = StudioUi.S(28, s);
+        int cropW = showCrop ? StudioUi.MeasureButtonWidth(fullCropText, btnFont, s, minLogical: 62, padLogical: 16) : 0;
+        int alignW = showAlign ? StudioUi.MeasureButtonWidth(fullAlignText, btnFont, s, minLogical: 62, padLogical: 16) : 0;
         int wrapW = StudioUi.MeasureButtonWidth(_wrapButton.Text, btnFont, s, minLogical: 50, padLogical: 14);
         int fontW = StudioUi.S(34, s);
         int copyW = StudioUi.MeasureButtonWidth(fullCopyText, btnFont, s, minLogical: 76, padLogical: 16);
 
         int fullLeftW = !_showingText
             ? imgTabW + gap + txtTabW + groupGap + fitW + gap + oneW + gap + stepW + gap + stepW
+                + (showCrop ? gap + cropW : 0) + (showAlign ? gap + alignW : 0)
             : imgTabW + gap + txtTabW + groupGap + wrapW + gap + fontW + gap + fontW;
         bool compact = fullLeftW + groupGap + copyW > tw;
 
         ActionButton activeCopy = _showingText ? _copyTextButton : _copyImageButton;
-        string desiredCopyText = compact ? compactCopyText : fullCopyText;
-        if (!string.Equals(activeCopy.Text, desiredCopyText, StringComparison.Ordinal))
+        SetButtonTextIfChanged(activeCopy, compact ? compactCopyText : fullCopyText);
+        if (!_showingText)
         {
-            activeCopy.Text = desiredCopyText;
+            SetButtonTextIfChanged(_fitButton, compact ? compactFitText : fullFitText);
+            SetButtonTextIfChanged(_quickCropButton, compact ? compactCropText : fullCropText);
+            SetButtonTextIfChanged(_quickAlignButton, compact ? compactAlignText : fullAlignText);
         }
 
         if (compact)
@@ -579,27 +852,40 @@ internal sealed class LiveViewerControl : Panel
             groupGap = Math.Max(4, StudioUi.S(6, s));
             imgTabW = StudioUi.MeasureButtonWidth(_imageTab.Text, btnFont, s, minLogical: 42, padLogical: 10);
             txtTabW = StudioUi.MeasureButtonWidth(_textTab.Text, btnFont, s, minLogical: 38, padLogical: 10);
-            fitW = StudioUi.MeasureButtonWidth(_fitButton.Text, btnFont, s, minLogical: 32, padLogical: 10);
+            fitW = StudioUi.MeasureButtonWidth(compactFitText, btnFont, s, minLogical: 36, padLogical: 12);
             oneW = StudioUi.S(32, s);
             stepW = StudioUi.S(24, s);
+            cropW = showCrop ? StudioUi.MeasureButtonWidth(compactCropText, btnFont, s, minLogical: 42, padLogical: 12) : 0;
+            alignW = showAlign ? StudioUi.MeasureButtonWidth(compactAlignText, btnFont, s, minLogical: 42, padLogical: 12) : 0;
             wrapW = StudioUi.MeasureButtonWidth(_wrapButton.Text, btnFont, s, minLogical: 38, padLogical: 10);
             fontW = StudioUi.S(28, s);
-            copyW = StudioUi.MeasureButtonWidth(compactCopyText, btnFont, s, minLogical: 44, padLogical: 10);
+            copyW = StudioUi.MeasureButtonWidth(compactCopyText, btnFont, s, minLogical: 44, padLogical: 12);
 
-            int fixedGaps = !_showingText ? (gap * 4 + groupGap * 2) : (gap * 3 + groupGap * 2);
+            int toolCount = !_showingText ? (4 + (showCrop ? 1 : 0) + (showAlign ? 1 : 0)) : 3;
+            int fixedGaps = gap + groupGap + toolCount * gap;
             int totalBtnW = !_showingText
-                ? imgTabW + txtTabW + fitW + oneW + stepW * 2 + copyW
+                ? imgTabW + txtTabW + fitW + oneW + stepW * 2 + cropW + alignW + copyW
                 : imgTabW + txtTabW + wrapW + fontW * 2 + copyW;
             int availBtnW = Math.Max(1, tw - fixedGaps);
             if (totalBtnW > availBtnW)
             {
                 float ratio = (float)availBtnW / totalBtnW;
-                int minBtnW = Math.Max(20, StudioUi.S(20, s));
+                int minBtnW = Math.Max(18, StudioUi.S(18, s));
                 imgTabW = Math.Max(minBtnW, (int)MathF.Floor(imgTabW * ratio));
                 txtTabW = Math.Max(minBtnW, (int)MathF.Floor(txtTabW * ratio));
                 fitW = Math.Max(minBtnW, (int)MathF.Floor(fitW * ratio));
                 oneW = Math.Max(minBtnW, (int)MathF.Floor(oneW * ratio));
                 stepW = Math.Max(minBtnW, (int)MathF.Floor(stepW * ratio));
+                if (cropW > 0)
+                {
+                    cropW = Math.Max(minBtnW, (int)MathF.Floor(cropW * ratio));
+                }
+
+                if (alignW > 0)
+                {
+                    alignW = Math.Max(minBtnW, (int)MathF.Floor(alignW * ratio));
+                }
+
                 wrapW = Math.Max(minBtnW, (int)MathF.Floor(wrapW * ratio));
                 fontW = Math.Max(minBtnW, (int)MathF.Floor(fontW * ratio));
                 copyW = Math.Max(minBtnW, (int)MathF.Floor(copyW * ratio));
@@ -622,6 +908,19 @@ internal sealed class LiveViewerControl : Panel
             x += stepW + gap;
             _zoomInButton.SetBounds(x, y, stepW, btnH);
             x += stepW;
+            if (showCrop)
+            {
+                x += gap;
+                _quickCropButton.SetBounds(x, y, cropW, btnH);
+                x += cropW;
+            }
+
+            if (showAlign)
+            {
+                x += gap;
+                _quickAlignButton.SetBounds(x, y, alignW, btnH);
+                x += alignW;
+            }
         }
         else
         {
@@ -654,6 +953,14 @@ internal sealed class LiveViewerControl : Panel
         }
     }
 
+    private static void SetButtonTextIfChanged(ActionButton button, string text)
+    {
+        if (!string.Equals(button.Text, text, StringComparison.Ordinal))
+        {
+            button.Text = text;
+        }
+    }
+
     /// <summary>
     /// Double-buffered decoded image surface with wheel zoom anchored at the cursor, drag pan and fit/100% toggle.
     /// </summary>
@@ -665,6 +972,10 @@ internal sealed class LiveViewerControl : Panel
         private int[]? _cachedRef;
         private int _cachedW;
         private int _cachedH;
+        private long _cachedRevision;
+        private bool _provisional;
+        private string _provisionalText = string.Empty;
+        private bool _liveTvFastScale;
 
         private bool _fitMode = true;
         private float _zoom = 1f;
@@ -675,8 +986,21 @@ internal sealed class LiveViewerControl : Panel
         private float _dragStartZoom;
         private string _emptyText = string.Empty;
         private string _emptyHint = string.Empty;
+        private bool _quickCropEnabled;
+        private bool _cropTimeInputEnabled;
+        private int? _cropRow;
+        private bool _cropHovering;
+        private bool _cropDragging;
+        private bool _cropLabelPressed;
+        private int _cropDragStartRow;
+        private Point _cropDragStartMouse;
+        private Point _cropLabelPressMouse;
+        private RectangleF _cropLabelBounds;
+        private Func<int, string>? _cropTitleFormatter;
 
         public event EventHandler? ZoomChanged;
+        public event EventHandler? CropRowChanged;
+        public event EventHandler? CropTimeInputRequested;
 
         public PanZoomCanvas(UiTheme theme, UiFontSet fonts)
         {
@@ -695,10 +1019,101 @@ internal sealed class LiveViewerControl : Panel
 
         public Bitmap? CurrentBitmap => _bitmap;
         public bool HasImage => _bitmap is not null;
+        public bool IsProvisional => _provisional;
         public bool IsFitMode => _fitMode;
         public int ImageWidth => _bitmap?.Width ?? 0;
         public int ImageHeight => _bitmap?.Height ?? 0;
         public float EffectiveZoom => _bitmap is null ? 1f : (_fitMode ? ComputeFitZoom() : _zoom);
+
+        public bool QuickCropEnabled
+        {
+            get => _quickCropEnabled;
+            set
+            {
+                if (_quickCropEnabled != value)
+                {
+                    _quickCropEnabled = value;
+                    if (!value)
+                    {
+                        _cropHovering = false;
+                        _cropDragging = false;
+                        _cropLabelPressed = false;
+                        _cropLabelBounds = RectangleF.Empty;
+                    }
+
+                    Invalidate();
+                }
+            }
+        }
+
+        public bool CropTimeInputEnabled
+        {
+            get => _cropTimeInputEnabled;
+            set
+            {
+                if (_cropTimeInputEnabled != value)
+                {
+                    _cropTimeInputEnabled = value;
+                    if (!value)
+                    {
+                        _cropLabelPressed = false;
+                    }
+
+                    Invalidate();
+                }
+            }
+        }
+
+        public int CropRow => EffectiveCropRow();
+        public bool HasSelectedCropRow => _bitmap is not null && _cropRow.HasValue && _cropRow.Value > 0;
+
+        public void SetCropTitleFormatter(Func<int, string>? formatter)
+        {
+            _cropTitleFormatter = formatter;
+            Invalidate();
+        }
+
+        public void ResetCropLine()
+        {
+            _cropRow = null;
+            _cropHovering = false;
+            if (_cropDragging || _cropLabelPressed)
+            {
+                _cropDragging = false;
+                _cropLabelPressed = false;
+                Capture = false;
+            }
+
+            Invalidate();
+        }
+
+        public void SetCropRow(int row)
+        {
+            if (_bitmap is null)
+            {
+                _cropRow = null;
+            }
+            else
+            {
+                int clamped = Math.Clamp(row, 0, _bitmap.Height);
+                _cropRow = clamped > 0 ? clamped : null;
+            }
+
+            Invalidate();
+            CropRowChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private int EffectiveCropRow()
+        {
+            if (_bitmap is null || _bitmap.Height <= 0)
+            {
+                return 0;
+            }
+
+            return _cropRow.HasValue
+                ? Math.Clamp(_cropRow.Value, 0, _bitmap.Height)
+                : 0;
+        }
 
         public void SetEmptyText(string text, string hint = "")
         {
@@ -711,7 +1126,23 @@ internal sealed class LiveViewerControl : Panel
             }
         }
 
-        public bool SetImage(int[]? argb, int width, int height)
+        public void SetProvisional(bool provisional, string text)
+        {
+            string safe = text ?? string.Empty;
+            if (_provisional != provisional || !string.Equals(_provisionalText, safe, StringComparison.Ordinal))
+            {
+                _provisional = provisional;
+                _provisionalText = safe;
+                Invalidate();
+            }
+        }
+
+        public void SetLiveTvFastScale(bool enabled)
+        {
+            _liveTvFastScale = enabled;
+        }
+
+        public bool SetImage(int[]? argb, int width, int height, long revision = 0, bool forceRefresh = false)
         {
             bool valid = argb is not null &&
                          width > 0 &&
@@ -722,6 +1153,11 @@ internal sealed class LiveViewerControl : Panel
 
             if (!valid)
             {
+                _cropRow = null;
+                _cropHovering = false;
+                _cropDragging = false;
+                _cropLabelPressed = false;
+                _cropLabelBounds = RectangleF.Empty;
                 if (_bitmap is not null || _cachedRef is not null)
                 {
                     _bitmap?.Dispose();
@@ -729,6 +1165,7 @@ internal sealed class LiveViewerControl : Panel
                     _cachedRef = null;
                     _cachedW = 0;
                     _cachedH = 0;
+                    _cachedRevision = 0;
                     _fitMode = true;
                     _zoom = 1f;
                     _pan = PointF.Empty;
@@ -739,7 +1176,11 @@ internal sealed class LiveViewerControl : Panel
                 return false;
             }
 
-            if (ReferenceEquals(argb, _cachedRef) && width == _cachedW && height == _cachedH)
+            if (!forceRefresh &&
+                ReferenceEquals(argb, _cachedRef) &&
+                width == _cachedW &&
+                height == _cachedH &&
+                revision == _cachedRevision)
             {
                 return true;
             }
@@ -747,6 +1188,11 @@ internal sealed class LiveViewerControl : Panel
             _cachedRef = argb;
             _cachedW = width;
             _cachedH = height;
+            _cachedRevision = revision;
+            if (_cropRow.HasValue && _cropRow.Value > height)
+            {
+                _cropRow = height;
+            }
 
             bool sizeChanged = _bitmap is null || _bitmap.Width != width || _bitmap.Height != height;
             Bitmap target;
@@ -844,9 +1290,14 @@ internal sealed class LiveViewerControl : Panel
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (!_dragging)
+            if (!_dragging && !_cropDragging && !_cropLabelPressed)
             {
                 Cursor = Cursors.Default;
+                if (_cropHovering)
+                {
+                    _cropHovering = false;
+                    Invalidate();
+                }
             }
         }
 
@@ -886,6 +1337,27 @@ internal sealed class LiveViewerControl : Panel
             Focus();
             if (e.Button == MouseButtons.Left && _bitmap is not null)
             {
+                if (_quickCropEnabled && _cropTimeInputEnabled && IsOnCropLabel(e.Location))
+                {
+                    _cropLabelPressed = true;
+                    _cropLabelPressMouse = e.Location;
+                    Capture = true;
+                    Cursor = Cursors.Hand;
+                    return;
+                }
+
+                if (_quickCropEnabled && IsNearCropLine(e.Location))
+                {
+                    int row = EffectiveCropRow();
+                    _cropDragStartRow = row;
+                    _cropDragStartMouse = e.Location;
+                    _cropDragging = true;
+                    Capture = true;
+                    Cursor = Cursors.SizeNS;
+                    Invalidate();
+                    return;
+                }
+
                 _dragging = true;
                 _dragStartMouse = e.Location;
                 _dragStartPan = _fitMode ? PointF.Empty : _pan;
@@ -898,8 +1370,70 @@ internal sealed class LiveViewerControl : Panel
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (!_dragging || _bitmap is null)
+            if (_bitmap is null)
             {
+                return;
+            }
+
+            if (_cropLabelPressed)
+            {
+                float dragSlop = Math.Max(4f, 4f * (DeviceDpi / 96f));
+                if (Math.Abs(e.Y - _cropLabelPressMouse.Y) > dragSlop)
+                {
+                    int row = EffectiveCropRow();
+                    _cropDragStartRow = row;
+                    _cropDragStartMouse = _cropLabelPressMouse;
+                    _cropLabelPressed = false;
+                    _cropDragging = true;
+                    Cursor = Cursors.SizeNS;
+                    Invalidate();
+                }
+                else
+                {
+                    return;
+                }
+            }
+
+            if (_cropDragging)
+            {
+                float z = Math.Max(0.05f, EffectiveZoom);
+                int deltaRows = (int)Math.Round((e.Y - _cropDragStartMouse.Y) / z);
+                int next = Math.Clamp(_cropDragStartRow + deltaRows, 0, _bitmap.Height);
+                int? nextValue = next > 0 ? next : null;
+                if (_cropRow != nextValue)
+                {
+                    _cropRow = nextValue;
+                    Invalidate();
+                    CropRowChanged?.Invoke(this, EventArgs.Empty);
+                }
+
+                return;
+            }
+
+            if (!_dragging)
+            {
+                bool onLabel = _quickCropEnabled && IsOnCropLabel(e.Location);
+                bool nearLine = _quickCropEnabled && IsNearCropLine(e.Location);
+                bool hovering = onLabel || nearLine;
+                if (hovering != _cropHovering)
+                {
+                    _cropHovering = hovering;
+                    Invalidate();
+                }
+
+                if (onLabel && _cropTimeInputEnabled)
+                {
+                    Cursor = Cursors.Hand;
+                }
+                else if (nearLine)
+                {
+                    Cursor = Cursors.SizeNS;
+                }
+                else
+                {
+                    Cursor = Cursors.Hand;
+                }
+
                 return;
             }
 
@@ -921,6 +1455,38 @@ internal sealed class LiveViewerControl : Panel
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (_cropLabelPressed)
+            {
+                _cropLabelPressed = false;
+                Capture = false;
+                bool onLabel = _bitmap is not null && _quickCropEnabled && IsOnCropLabel(e.Location);
+                bool nearLine = _bitmap is not null && _quickCropEnabled && IsNearCropLine(e.Location);
+                _cropHovering = onLabel || nearLine;
+                Cursor = onLabel && _cropTimeInputEnabled
+                    ? Cursors.Hand
+                    : (nearLine ? Cursors.SizeNS : (_bitmap is not null ? Cursors.Hand : Cursors.Default));
+                Invalidate();
+                if (_bitmap is not null && _quickCropEnabled && _cropTimeInputEnabled && IsOnCropLabel(e.Location, extraPad: 4f))
+                {
+                    CropTimeInputRequested?.Invoke(this, EventArgs.Empty);
+                }
+
+                return;
+            }
+
+            if (_cropDragging)
+            {
+                _cropDragging = false;
+                Capture = false;
+                bool nearLine = _bitmap is not null && _quickCropEnabled && IsNearCropLine(e.Location);
+                _cropHovering = nearLine || (_bitmap is not null && _quickCropEnabled && IsOnCropLabel(e.Location));
+                Cursor = nearLine
+                    ? Cursors.SizeNS
+                    : (_bitmap is not null ? Cursors.Hand : Cursors.Default);
+                Invalidate();
+                return;
+            }
+
             if (_dragging)
             {
                 _dragging = false;
@@ -934,6 +1500,17 @@ internal sealed class LiveViewerControl : Panel
             base.OnMouseDoubleClick(e);
             if (e.Button == MouseButtons.Left && _bitmap is not null)
             {
+                if (_quickCropEnabled &&
+                    (IsNearCropLine(e.Location) || (_cropTimeInputEnabled && IsOnCropLabel(e.Location))))
+                {
+                    if (_cropTimeInputEnabled)
+                    {
+                        CropTimeInputRequested?.Invoke(this, EventArgs.Empty);
+                    }
+
+                    return;
+                }
+
                 if (_fitMode)
                 {
                     SetOneToOne();
@@ -980,6 +1557,10 @@ internal sealed class LiveViewerControl : Panel
                     g.InterpolationMode = InterpolationMode.NearestNeighbor;
                     g.PixelOffsetMode = PixelOffsetMode.Half;
                 }
+                else if (_liveTvFastScale)
+                {
+                    g.InterpolationMode = InterpolationMode.Bilinear;
+                }
                 else if (z < 0.85f)
                 {
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -999,6 +1580,196 @@ internal sealed class LiveViewerControl : Panel
 
             using var framePen = new Pen(Color.FromArgb(90, 255, 255, 255), 1f);
             g.DrawRectangle(framePen, dest.X, dest.Y, dest.Width, dest.Height);
+
+            if (_quickCropEnabled)
+            {
+                DrawCropLine(g, dest, s);
+            }
+
+            if (_provisional && !string.IsNullOrEmpty(_provisionalText) && Width >= 80 * s)
+            {
+                DrawProvisionalBadge(g, s);
+            }
+        }
+
+        private void DrawProvisionalBadge(Graphics g, float s)
+        {
+            float margin = 8f * s;
+            float maxW = Math.Max(40f, Width - margin * 2f);
+            float dotSize = 6f * s;
+            Size measured = TextRenderer.MeasureText(
+                g,
+                _provisionalText,
+                _fonts.SmallBold,
+                new Size((int)maxW, 24),
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            float pillH = Math.Max(18f * s, measured.Height + 6f * s);
+            float pillW = Math.Min(maxW, measured.Width + dotSize + 18f * s);
+            float pillX = Math.Max(margin, Width - pillW - margin);
+            var pill = new RectangleF(pillX, margin, pillW, pillH);
+
+            StudioUi.FillPill(g, pill, Color.FromArgb(228, _theme.CardBack), _theme.WarningAmber);
+
+            float dotX = pill.X + 7f * s;
+            float dotY = pill.Y + (pill.Height - dotSize) * 0.5f;
+            using (var dotBrush = new SolidBrush(_theme.WarningAmber))
+            {
+                g.FillEllipse(dotBrush, dotX, dotY, dotSize, dotSize);
+            }
+
+            int textX = (int)Math.Ceiling(dotX + dotSize + 5f * s);
+            int textW = Math.Max(8, (int)Math.Floor(pill.Right - textX - 6f * s));
+            TextRenderer.DrawText(
+                g,
+                _provisionalText,
+                _fonts.SmallBold,
+                new Rectangle(textX, (int)Math.Round(pill.Y), textW, (int)Math.Round(pill.Height)),
+                _theme.WarningAmber,
+                TextFormatFlags.Left |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis |
+                TextFormatFlags.NoPrefix);
+        }
+
+        private void DrawCropLine(Graphics g, RectangleF dest, float s)
+        {
+            if (_bitmap is null || _bitmap.Height <= 0 || dest.Width <= 1f || dest.Height <= 1f)
+            {
+                return;
+            }
+
+            int cropRow = EffectiveCropRow();
+            bool active = cropRow > 0 || _cropHovering || _cropDragging || _cropLabelPressed;
+            float lineY = dest.Y + Math.Clamp(cropRow / (float)_bitmap.Height, 0f, 1f) * dest.Height;
+            lineY = Math.Clamp(lineY, dest.Y, dest.Bottom);
+
+            if (!active)
+            {
+                _cropLabelBounds = RectangleF.Empty;
+
+                float thinW = Math.Max(1f, 1.25f * s);
+                using (var subtlePen = new Pen(Color.FromArgb(110, _theme.WarningAmber), thinW))
+                {
+                    g.DrawLine(subtlePen, dest.X, lineY, dest.Right, lineY);
+                }
+
+                float handleW = Math.Min(Math.Max(18f * s, dest.Width * 0.14f), 42f * s);
+                float handleH = Math.Max(3f, 3.5f * s);
+                float handleX = dest.X + (dest.Width - handleW) * 0.5f;
+                var handleRect = new RectangleF(handleX, lineY - handleH * 0.5f, handleW, handleH);
+                using (var handleShadow = new SolidBrush(Color.FromArgb(120, 0, 0, 0)))
+                {
+                    g.FillRectangle(handleShadow, RectangleF.Inflate(handleRect, 1f, 1f));
+                }
+
+                using (var handleBrush = new SolidBrush(Color.FromArgb(190, _theme.WarningAmber)))
+                {
+                    g.FillRectangle(handleBrush, handleRect);
+                }
+
+                return;
+            }
+
+            float shadeH = lineY - dest.Y;
+            if (cropRow > 0 && shadeH > 0.5f)
+            {
+                using var shade = new SolidBrush(Color.FromArgb(62, _theme.WarningAmber));
+                g.FillRectangle(shade, dest.X, dest.Y, dest.Width, shadeH);
+            }
+
+            float lineW = Math.Max(1.5f, 2f * s);
+            using (var shadow = new Pen(Color.FromArgb(150, 0, 0, 0), lineW + 1.5f))
+            {
+                g.DrawLine(shadow, dest.X, lineY, dest.Right, lineY);
+            }
+
+            using (var linePen = new Pen(_theme.WarningAmber, lineW))
+            {
+                g.DrawLine(linePen, dest.X, lineY, dest.Right, lineY);
+            }
+
+            float gripW = Math.Max(3f, 4f * s);
+            float gripH = Math.Max(10f, 12f * s);
+            using (var gripBrush = new SolidBrush(_theme.WarningAmber))
+            {
+                g.FillRectangle(gripBrush, dest.X, lineY - gripH * 0.5f, gripW, gripH);
+                g.FillRectangle(gripBrush, dest.Right - gripW, lineY - gripH * 0.5f, gripW, gripH);
+            }
+
+            if (_cropTitleFormatter is not null && dest.Width >= 72f * s)
+            {
+                string label = _cropTitleFormatter(cropRow);
+                Size measured = TextRenderer.MeasureText(
+                    g,
+                    label,
+                    _fonts.MonoSmall,
+                    new Size(1000, 24),
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                float pillH = Math.Max(20f * s, measured.Height + 6f * s);
+                float pillW = Math.Min(dest.Width - 8f * s, measured.Width + 12f * s);
+                float pillX = dest.X + 6f * s;
+                float pillY = lineY - pillH - 4f * s;
+                if (pillY < dest.Y + 2f * s)
+                {
+                    pillY = lineY + 4f * s;
+                }
+
+                pillY = Math.Clamp(pillY, dest.Y + 2f * s, Math.Max(dest.Y + 2f * s, dest.Bottom - pillH - 2f * s));
+                var pill = new RectangleF(pillX, pillY, Math.Max(24f, pillW), pillH);
+                _cropLabelBounds = pill;
+                StudioUi.FillPill(g, pill, Color.FromArgb(225, _theme.CardBack), _theme.WarningAmber);
+                TextRenderer.DrawText(
+                    g,
+                    label,
+                    _fonts.MonoSmall,
+                    Rectangle.Round(pill),
+                    _theme.TextPrimary,
+                    TextFormatFlags.HorizontalCenter |
+                    TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.SingleLine |
+                    TextFormatFlags.EndEllipsis |
+                    TextFormatFlags.NoPrefix);
+            }
+            else
+            {
+                _cropLabelBounds = RectangleF.Empty;
+            }
+        }
+
+        private bool IsOnCropLabel(Point location, float extraPad = 0f)
+        {
+            if (_cropLabelBounds.Width <= 0f || _cropLabelBounds.Height <= 0f)
+            {
+                return false;
+            }
+
+            float pad = extraPad * (DeviceDpi / 96f);
+            RectangleF hit = pad > 0f ? RectangleF.Inflate(_cropLabelBounds, pad, pad) : _cropLabelBounds;
+            return hit.Contains(location);
+        }
+
+        private bool IsNearCropLine(Point location)
+        {
+            if (_bitmap is null || _bitmap.Height <= 0)
+            {
+                return false;
+            }
+
+            float s = DeviceDpi / 96f;
+            float z = EffectiveZoom;
+            float drawW = Math.Max(1f, _bitmap.Width * z);
+            float drawH = Math.Max(1f, _bitmap.Height * z);
+            float drawX = (Width - drawW) * 0.5f + (_fitMode ? 0f : _pan.X);
+            float drawY = (Height - drawH) * 0.5f + (_fitMode ? 0f : _pan.Y);
+            if (location.X < drawX - 10f * s || location.X > drawX + drawW + 10f * s)
+            {
+                return false;
+            }
+
+            int cropRow = EffectiveCropRow();
+            float lineY = drawY + Math.Clamp(cropRow / (float)_bitmap.Height, 0f, 1f) * drawH;
+            return Math.Abs(location.Y - lineY) <= Math.Max(10f, 11f * s);
         }
 
         protected override void Dispose(bool disposing)
@@ -1103,5 +1874,234 @@ internal sealed class LiveViewerControl : Panel
                 limitX <= 0f ? 0f : Math.Clamp(_pan.X, -limitX, limitX),
                 limitY <= 0f ? 0f : Math.Clamp(_pan.Y, -limitY, limitY));
         }
+    }
+
+    /// <summary>
+    /// Compact bilingual dialog to position the RadioFax quick-crop line by relative seconds from the current top row.
+    /// </summary>
+    private sealed class CropTimeDialog : Form
+    {
+        private readonly UiLanguage _lang;
+        private readonly int _maxRows;
+        private readonly int _lpm;
+        private readonly double _maxSeconds;
+        private readonly NumericUpDown _secondsInput;
+        private readonly Label _previewLabel;
+        private readonly ActionButton _cancelButton;
+        private readonly ActionButton _okButton;
+        private double? _committedSeconds;
+
+        public int SelectedRow => ComputeRow(_committedSeconds ?? (double)_secondsInput.Value);
+
+        public CropTimeDialog(UiTheme theme, UiFontSet fonts, UiLanguage lang, int currentRow, int maxRows, int lpm)
+        {
+            _lang = lang;
+            _maxRows = Math.Max(0, maxRows);
+            _lpm = Math.Max(1, lpm);
+            _maxSeconds = _maxRows * 60.0 / _lpm;
+
+            AutoScaleMode = AutoScaleMode.Dpi;
+            BackColor = theme.BaseBack;
+            ForeColor = theme.TextPrimary;
+            Font = fonts.Body;
+            Text = L("Set Crop Line Position", "设置裁剪线位置");
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            MinimizeBox = false;
+            MaximizeBox = false;
+            KeyPreview = true;
+
+            float s = DeviceDpi / 96f;
+            int pad = StudioUi.S(14, s);
+            int innerW = StudioUi.S(340, s);
+
+            string maxSecText = _maxSeconds.ToString("0.0", CultureInfo.InvariantCulture);
+            var promptLabel = new Label
+            {
+                AutoSize = false,
+                BackColor = theme.BaseBack,
+                ForeColor = theme.TextPrimary,
+                Font = fonts.BodyBold,
+                Text = L(
+                    $"Seconds from current top image row (0 – {maxSecText} s):",
+                    $"距当前顶部图像行的秒数（0 – {maxSecText} 秒）："),
+                UseMnemonic = false
+            };
+
+            decimal maxDec = (decimal)Math.Ceiling(_maxSeconds * 10.0) / 10m;
+            decimal initDec = Math.Clamp(
+                (decimal)Math.Round(Math.Clamp(currentRow, 0, _maxRows) * 60.0 / _lpm, 1, MidpointRounding.AwayFromZero),
+                0m,
+                maxDec);
+
+            _secondsInput = new NumericUpDown
+            {
+                DecimalPlaces = 1,
+                Increment = 0.5m,
+                Minimum = 0m,
+                Maximum = maxDec,
+                Value = initDec,
+                Font = fonts.Body,
+                BackColor = theme.InputBack,
+                ForeColor = theme.TextPrimary,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+
+            _previewLabel = new Label
+            {
+                AutoSize = false,
+                BackColor = theme.BaseBack,
+                ForeColor = theme.Accent,
+                Font = fonts.MonoSmall,
+                UseMnemonic = false
+            };
+
+            var noteLabel = new Label
+            {
+                AutoSize = false,
+                BackColor = theme.BaseBack,
+                ForeColor = theme.TextMuted,
+                Font = fonts.Small,
+                Text = L(
+                    "Crops image rows only (relative to visible first row). Click Quick Crop to apply.",
+                    "仅裁剪图像行（相对于当前可见首行）。确认后点击“快速裁剪”执行。"),
+                UseMnemonic = false
+            };
+
+            _cancelButton = new ActionButton
+            {
+                Kind = ButtonKind.Default,
+                Font = fonts.SmallBold,
+                Text = L("Cancel", "取消")
+            };
+            _cancelButton.ApplyTheme(theme);
+            _cancelButton.Click += (_, _) =>
+            {
+                DialogResult = DialogResult.Cancel;
+                Close();
+            };
+
+            _okButton = new ActionButton
+            {
+                Kind = ButtonKind.Primary,
+                Font = fonts.SmallBold,
+                Text = L("Set Line", "设置裁剪线")
+            };
+            _okButton.ApplyTheme(theme);
+            _okButton.Click += (_, _) => CommitAndClose();
+
+            int y = pad;
+            promptLabel.SetBounds(pad, y, innerW, StudioUi.S(22, s));
+            y += promptLabel.Height + StudioUi.S(8, s);
+
+            _secondsInput.SetBounds(pad, y, innerW, StudioUi.S(26, s));
+            y += _secondsInput.Height + StudioUi.S(8, s);
+
+            _previewLabel.SetBounds(pad, y, innerW, StudioUi.S(20, s));
+            y += _previewLabel.Height + StudioUi.S(6, s);
+
+            noteLabel.SetBounds(pad, y, innerW, StudioUi.S(34, s));
+            y += noteLabel.Height + StudioUi.S(12, s);
+
+            int btnH = StudioUi.S(30, s);
+            int btnGap = StudioUi.S(8, s);
+            int okW = StudioUi.MeasureButtonWidth(_okButton.Text, fonts.SmallBold, s, minLogical: 88, padLogical: 20);
+            int cancelW = StudioUi.MeasureButtonWidth(_cancelButton.Text, fonts.SmallBold, s, minLogical: 74, padLogical: 20);
+            _okButton.SetBounds(pad + innerW - okW, y, okW, btnH);
+            _cancelButton.SetBounds(_okButton.Left - btnGap - cancelW, y, cancelW, btnH);
+
+            ClientSize = new Size(pad * 2 + innerW, y + btnH + pad);
+            Controls.AddRange(new Control[]
+            {
+                promptLabel, _secondsInput, _previewLabel, noteLabel, _cancelButton, _okButton
+            });
+
+            _secondsInput.ValueChanged += (_, _) => UpdatePreview((double)_secondsInput.Value);
+            _secondsInput.TextChanged += (_, _) =>
+            {
+                if (TryParseInput(_secondsInput.Text, out double parsed))
+                {
+                    UpdatePreview(Math.Clamp(parsed, 0.0, _maxSeconds));
+                }
+            };
+
+            Shown += (_, _) =>
+            {
+                _secondsInput.Focus();
+                _secondsInput.Select(0, _secondsInput.Text.Length);
+            };
+
+            UpdatePreview((double)_secondsInput.Value);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape)
+            {
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return true;
+            }
+
+            if (keyData == Keys.Enter)
+            {
+                CommitAndClose();
+                return true;
+            }
+
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private void CommitAndClose()
+        {
+            if (TryParseInput(_secondsInput.Text, out double parsed))
+            {
+                double bounded = double.IsFinite(parsed) ? Math.Clamp(parsed, 0.0, _maxSeconds) : 0.0;
+                _committedSeconds = bounded;
+                decimal clamped = Math.Clamp(
+                    (decimal)Math.Round(bounded, 1, MidpointRounding.AwayFromZero),
+                    _secondsInput.Minimum,
+                    _secondsInput.Maximum);
+                _secondsInput.Value = clamped;
+            }
+            else
+            {
+                _committedSeconds = (double)_secondsInput.Value;
+            }
+
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+
+        private int ComputeRow(double seconds)
+        {
+            double clampedSec = double.IsFinite(seconds) ? Math.Clamp(seconds, 0.0, _maxSeconds) : 0.0;
+            int rounded = (int)Math.Round(clampedSec * _lpm / 60.0, MidpointRounding.AwayFromZero);
+            return Math.Clamp(rounded, 0, _maxRows);
+        }
+
+        private void UpdatePreview(double seconds)
+        {
+            int row = ComputeRow(seconds);
+            string duration = FormatRelativeDuration(row * 60.0 / _lpm);
+            _previewLabel.Text = L(
+                $"Crop line: row {row} / {_maxRows} · +{duration} ({_lpm} LPM)",
+                $"裁剪线：第 {row} / {_maxRows} 行 · +{duration}（{_lpm} LPM）");
+        }
+
+        private static bool TryParseInput(string? text, out double value)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                value = 0.0;
+                return false;
+            }
+
+            return double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value) ||
+                   double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        }
+
+        private string L(string en, string zh) => UiStrings.Pick(_lang, en, zh);
     }
 }

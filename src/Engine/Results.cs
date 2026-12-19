@@ -73,6 +73,10 @@ internal sealed class Results : ISink
     private readonly int[][] _cachedArgb = new int[ModeCount][];
     private readonly int[] _cachedWidth = new int[ModeCount];
     private readonly int[] _cachedHeight = new int[ModeCount];
+    private readonly int[] _rowOffset = new int[ModeCount];
+    private readonly int[] _faxQuickAlignShift = new int[ModeCount];
+    private readonly long[] _imageRevision = new long[ModeCount];
+    private static long s_imageRevisionCounter;
 
     public Results(Mode requested)
     {
@@ -81,8 +85,9 @@ internal sealed class Results : ISink
             throw new ArgumentOutOfRangeException(nameof(requested));
         }
 
-        _requested = requested;
-        _activeMode = requested;
+        Mode normalized = ModeRules.ForResults(requested);
+        _requested = normalized;
+        _activeMode = normalized;
 
         Array.Fill(_textRing, Array.Empty<char>());
         Array.Fill(_cachedText, string.Empty);
@@ -153,8 +158,12 @@ internal sealed class Results : ISink
 
         lock (_gate)
         {
-            WriteLineLocked(idx, isFax, y, width, height, argb);
-            _rowsReceived[idx] = y + 1;
+            if (!WriteLineLocked(idx, isFax, y, width, height, argb, out int writtenY))
+            {
+                return;
+            }
+
+            _rowsReceived[idx] = Math.Max(_rowsReceived[idx], writtenY + 1);
             _hasImage[idx] = true;
             _lastOutput[idx] = _sampleTime;
             _imageDirty[idx] = true;
@@ -167,6 +176,186 @@ internal sealed class Results : ISink
             {
                 SetActiveLocked(mode);
             }
+        }
+    }
+
+    internal bool HasImageFor(Mode requestedMode)
+    {
+        lock (_gate)
+        {
+            Mode active = _activeMode;
+            if (!MatchesImageMode(requestedMode, active) || (uint)active >= (uint)ModeCount)
+            {
+                return false;
+            }
+
+            int idx = (int)active;
+            if (!_hasImage[idx])
+            {
+                return false;
+            }
+
+            return _imageWidth[idx] > 0 && ImageHeightLocked(idx, IsFax(active)) > 0;
+        }
+    }
+
+    /// <summary>
+    /// Removes all decoded image rows above <paramref name="topRow"/> and shifts the remaining
+    /// image up. Future rows continue directly below the cropped image until a new page/frame starts.
+    /// Returns the number of removed rows, 0 for a no-op, or -1 when no image is available.
+    /// </summary>
+    internal int QuickCrop(int topRow)
+    {
+        lock (_gate)
+        {
+            Mode mode = _activeMode;
+            if (mode == Mode.Auto || (uint)mode >= (uint)ModeCount)
+            {
+                return -1;
+            }
+
+            int idx = (int)mode;
+            if (!_hasImage[idx])
+            {
+                return -1;
+            }
+
+            bool isFax = IsFax(mode);
+            int width = _imageWidth[idx];
+            int height = ImageHeightLocked(idx, isFax);
+            if (width <= 0 || height <= 0)
+            {
+                return -1;
+            }
+
+            if (topRow <= 0)
+            {
+                return 0;
+            }
+
+            int cut = Math.Min(topRow, height);
+            int[] pixels = _pixels[idx];
+
+            if (isFax)
+            {
+                int fullHeight = _imageFullHeight[idx];
+                int remaining = height - cut;
+                int newOffset = _rowOffset[idx] + cut;
+                if (remaining > 0)
+                {
+                    int maxRemainingHeight = Math.Max(1, fullHeight - newOffset);
+                    int rowCap = NextFaxRowCapacity(InitialFaxRowCapacity, remaining - 1, maxRemainingHeight);
+                    int[] compacted = GC.AllocateUninitializedArray<int>(width * rowCap);
+                    pixels.AsSpan(cut * width, remaining * width).CopyTo(compacted);
+                    _pixels[idx] = compacted;
+                    _imageRowCapacity[idx] = rowCap;
+                }
+                else
+                {
+                    _pixels[idx] = [];
+                    _imageRowCapacity[idx] = 0;
+                    _imageHasPositiveY[idx] = false;
+                }
+
+                _imageMaxY[idx] = remaining - 1;
+                _rowOffset[idx] = newOffset;
+                _hasImage[idx] = remaining > 0;
+                _rowsReceived[idx] = remaining;
+                _imageDirty[idx] = true;
+                _cachedArgb[idx] = [];
+                _imageRevision[idx] = Interlocked.Increment(ref s_imageRevisionCounter);
+                return cut;
+            }
+
+            int full = _imageFullHeight[idx];
+            int oldOffset = _rowOffset[idx];
+            int effectiveHeight = Math.Max(0, full - oldOffset);
+            cut = Math.Min(topRow, effectiveHeight);
+            int remain = effectiveHeight - cut;
+            if (remain > 0)
+            {
+                int[] nextPixels = GC.AllocateUninitializedArray<int>(width * remain);
+                pixels.AsSpan(cut * width, remain * width).CopyTo(nextPixels);
+                _pixels[idx] = nextPixels;
+                _imageRowCapacity[idx] = remain;
+                _imageMaxY[idx] = remain - 1;
+            }
+            else
+            {
+                _pixels[idx] = [];
+                _imageRowCapacity[idx] = 0;
+                _imageMaxY[idx] = -1;
+                _imageHasPositiveY[idx] = false;
+            }
+
+            _rowOffset[idx] = oldOffset + cut;
+            _hasImage[idx] = remain > 0;
+            _rowsReceived[idx] = Math.Max(0, _rowsReceived[idx] - cut);
+            _imageDirty[idx] = true;
+            _cachedArgb[idx] = [];
+            _imageRevision[idx] = Interlocked.Increment(ref s_imageRevisionCounter);
+            return cut;
+        }
+    }
+
+    /// <summary>
+    /// RadioFax quick align: locates the stationary black margin strip in the current image,
+    /// rotates existing scanlines so the strip starts at the left edge, and stores the same
+    /// circular shift for all following scanlines until the next image start (new page).
+    /// Returns the horizontal shift in pixels (0 if already aligned), or -1 if unavailable.
+    /// </summary>
+    internal int QuickAlignFax()
+    {
+        lock (_gate)
+        {
+            Mode mode = _activeMode;
+            if (!IsFax(mode) || (uint)mode >= (uint)ModeCount)
+            {
+                return -1;
+            }
+
+            int idx = (int)mode;
+            if (!_hasImage[idx])
+            {
+                return -1;
+            }
+
+            int width = _imageWidth[idx];
+            int height = _imageMaxY[idx] + 1;
+            if (width <= 0 || height <= 0)
+            {
+                return -1;
+            }
+
+            int[] pixels = _pixels[idx];
+            if (!FaxImageAnalyzer.TryFindBlackBarStart(pixels, width, height, out int barStart))
+            {
+                return -1;
+            }
+
+            int shift = ((barStart % width) + width) % width;
+            if (shift == 0)
+            {
+                return 0;
+            }
+
+            int maxRemainingHeight = Math.Max(1, _imageFullHeight[idx] - _rowOffset[idx]);
+            int rowCap = NextFaxRowCapacity(InitialFaxRowCapacity, height - 1, maxRemainingHeight);
+            int[] rotated = GC.AllocateUninitializedArray<int>(width * rowCap);
+            for (int row = 0; row < height; row++)
+            {
+                ReadOnlySpan<int> source = pixels.AsSpan(row * width, width);
+                Span<int> destination = rotated.AsSpan(row * width, width);
+                RotateLineLeft(source, destination, shift);
+            }
+
+            _pixels[idx] = rotated;
+            _imageRowCapacity[idx] = rowCap;
+            _faxQuickAlignShift[idx] = (_faxQuickAlignShift[idx] + shift) % width;
+            _imageDirty[idx] = true;
+            _cachedArgb[idx] = [];
+            _imageRevision[idx] = Interlocked.Increment(ref s_imageRevisionCounter);
+            return shift;
         }
     }
 
@@ -217,6 +406,7 @@ internal sealed class Results : ISink
         int[]? argb;
         int width;
         int height;
+        long imageRevision = 0;
 
         int[]? preallocated = null;
         int attempts = 0;
@@ -235,6 +425,7 @@ internal sealed class Results : ISink
                     argb = null;
                     width = 0;
                     height = 0;
+                    imageRevision = 0;
                     break;
                 }
 
@@ -249,9 +440,11 @@ internal sealed class Results : ISink
                     argb = null;
                     width = 0;
                     height = 0;
+                    imageRevision = 0;
                     break;
                 }
 
+                imageRevision = _imageRevision[idx];
                 if (!_imageDirty[idx] && _cachedArgb[idx].Length > 0)
                 {
                     argb = _cachedArgb[idx];
@@ -261,7 +454,16 @@ internal sealed class Results : ISink
                 }
 
                 width = _imageWidth[idx];
-                height = _imageMaxY[idx] + 1;
+                height = ImageHeightLocked(idx, IsFax(activeMode));
+                if (width <= 0 || height <= 0)
+                {
+                    argb = null;
+                    width = 0;
+                    height = 0;
+                    imageRevision = 0;
+                    break;
+                }
+
                 // WEFAX only appends rows. Publish the immutable prefix and keep the unused
                 // capacity private to the writer. Avoid copying a multi-megabyte page per line.
                 if (IsFax(activeMode))
@@ -318,7 +520,10 @@ internal sealed class Results : ISink
             error,
             importing,
             running,
-            wave ?? []);
+            wave ?? [])
+        {
+            ImageRevision = imageRevision
+        };
     }
 
     private bool AcceptsCallback(Mode mode)
@@ -627,89 +832,172 @@ internal sealed class Results : ISink
         return peak * factor;
     }
 
-    private void WriteLineLocked(int idx, bool isFax, int y, int width, int height, ReadOnlySpan<int> argb)
+    private bool WriteLineLocked(
+        int idx,
+        bool isFax,
+        int y,
+        int width,
+        int height,
+        ReadOnlySpan<int> argb,
+        out int writtenY)
     {
+        writtenY = 0;
         int[] pixels = _pixels[idx];
-        bool dimensionsChanged = pixels.Length == 0 || _imageWidth[idx] != width || _imageFullHeight[idx] != height;
+        bool dimensionsChanged = _imageWidth[idx] != width || _imageFullHeight[idx] != height;
+        bool pageStart = y == 0 && (_imageHasPositiveY[idx] || _rowOffset[idx] > 0 || _faxQuickAlignShift[idx] != 0);
 
         if (isFax)
         {
-            if (dimensionsChanged || (y == 0 && _imageHasPositiveY[idx]))
+            if (dimensionsChanged || pageStart)
             {
-                int rowCap = NextFaxRowCapacity(InitialFaxRowCapacity, y, height);
-                pixels = new int[width * rowCap];
+                int rowCap = NextFaxRowCapacity(InitialFaxRowCapacity, dimensionsChanged ? y : 0, height);
+                pixels = GC.AllocateUninitializedArray<int>(width * rowCap);
                 _pixels[idx] = pixels;
                 _imageWidth[idx] = width;
                 _imageFullHeight[idx] = height;
                 _imageRowCapacity[idx] = rowCap;
                 _imageMaxY[idx] = -1;
                 _imageHasPositiveY[idx] = false;
+                _rowOffset[idx] = 0;
+                _faxQuickAlignShift[idx] = 0;
+                _rowsReceived[idx] = 0;
+                _imageRevision[idx] = Interlocked.Increment(ref s_imageRevisionCounter);
             }
-            else
+
+            int mappedY = y - _rowOffset[idx];
+            int maxRemainingHeight = height - _rowOffset[idx];
+            if (mappedY < 0 || mappedY >= maxRemainingHeight)
             {
-                // A correction to an existing row must not mutate any published snapshot.
-                if (y <= _imageMaxY[idx])
+                return false;
+            }
+
+            // A correction to an existing row must not mutate any published snapshot.
+            if (mappedY <= _imageMaxY[idx])
+            {
+                _pixels[idx] = pixels = (int[])pixels.Clone();
+                _imageRevision[idx] = Interlocked.Increment(ref s_imageRevisionCounter);
+            }
+
+            if (mappedY >= _imageRowCapacity[idx])
+            {
+                int rowCap = NextFaxRowCapacity(_imageRowCapacity[idx], mappedY, maxRemainingHeight);
+                int[] grown = GC.AllocateUninitializedArray<int>(width * rowCap);
+                int validPixels = (_imageMaxY[idx] + 1) * width;
+                if (validPixels > 0)
                 {
-                    _pixels[idx] = pixels = (int[])pixels.Clone();
+                    pixels.AsSpan(0, validPixels).CopyTo(grown);
                 }
 
-                if (y >= _imageRowCapacity[idx])
-                {
-                    int rowCap = NextFaxRowCapacity(_imageRowCapacity[idx], y, height);
-                    int[] grown = new int[width * rowCap];
-                    int validPixels = (_imageMaxY[idx] + 1) * width;
-                    if (validPixels > 0)
-                    {
-                        pixels.AsSpan(0, validPixels).CopyTo(grown);
-                    }
-
-                    pixels = grown;
-                    _pixels[idx] = pixels;
-                    _imageRowCapacity[idx] = rowCap;
-                }
+                pixels = grown;
+                _pixels[idx] = pixels;
+                _imageRowCapacity[idx] = rowCap;
             }
 
             int prevMaxY = _imageMaxY[idx];
-            if (y > prevMaxY)
+            if (mappedY > prevMaxY)
             {
-                if (y > prevMaxY + 1)
+                if (mappedY > prevMaxY + 1)
                 {
-                    pixels.AsSpan((prevMaxY + 1) * width, (y - prevMaxY - 1) * width).Fill(OpaqueBlack);
+                    pixels.AsSpan((prevMaxY + 1) * width, (mappedY - prevMaxY - 1) * width).Fill(OpaqueBlack);
                 }
 
-                _imageMaxY[idx] = y;
+                _imageMaxY[idx] = mappedY;
             }
+
+            int shift = _faxQuickAlignShift[idx];
+            if (shift == 0)
+            {
+                argb.CopyTo(pixels.AsSpan(mappedY * width, width));
+            }
+            else
+            {
+                RotateLineLeft(argb, pixels.AsSpan(mappedY * width, width), shift);
+            }
+
+            if (mappedY > 0)
+            {
+                _imageHasPositiveY[idx] = true;
+            }
+
+            writtenY = mappedY;
+            return true;
         }
-        else
+
+        if (dimensionsChanged)
         {
-            if (dimensionsChanged)
+            pixels = GC.AllocateUninitializedArray<int>(width * height);
+            pixels.AsSpan().Fill(OpaqueBlack);
+            _pixels[idx] = pixels;
+            _imageWidth[idx] = width;
+            _imageFullHeight[idx] = height;
+            _imageRowCapacity[idx] = height;
+            _imageMaxY[idx] = height - 1;
+            _imageHasPositiveY[idx] = false;
+            _rowOffset[idx] = 0;
+            _rowsReceived[idx] = 0;
+            _imageRevision[idx] = Interlocked.Increment(ref s_imageRevisionCounter);
+        }
+        else if (pageStart)
+        {
+            if (pixels.Length != width * height)
             {
                 pixels = GC.AllocateUninitializedArray<int>(width * height);
-                pixels.AsSpan().Fill(OpaqueBlack);
                 _pixels[idx] = pixels;
-                _imageWidth[idx] = width;
-                _imageFullHeight[idx] = height;
-                _imageRowCapacity[idx] = height;
-                _imageMaxY[idx] = height - 1;
-                _imageHasPositiveY[idx] = false;
             }
-            else if (y == 0 && _imageHasPositiveY[idx])
-            {
-                // Repeated fixed-height frame: clear trailing rows from the prior frame.
-                if (height > 1)
-                {
-                    pixels.AsSpan(width, (height - 1) * width).Fill(OpaqueBlack);
-                }
 
-                _imageHasPositiveY[idx] = false;
+            // Repeated fixed-height frame: clear trailing rows from the prior frame.
+            if (height > 1)
+            {
+                pixels.AsSpan(width, (height - 1) * width).Fill(OpaqueBlack);
             }
+
+            _imageRowCapacity[idx] = height;
+            _imageMaxY[idx] = height - 1;
+            _imageHasPositiveY[idx] = false;
+            _rowOffset[idx] = 0;
+            _rowsReceived[idx] = 0;
+            _imageRevision[idx] = Interlocked.Increment(ref s_imageRevisionCounter);
         }
 
-        argb.CopyTo(pixels.AsSpan(y * width, width));
-        if (y > 0)
+        int mapped = y - _rowOffset[idx];
+        int effectiveHeight = height - _rowOffset[idx];
+        if (mapped < 0 || mapped >= effectiveHeight || pixels.Length < effectiveHeight * width)
+        {
+            return false;
+        }
+
+        argb.CopyTo(pixels.AsSpan(mapped * width, width));
+        if (mapped > 0)
         {
             _imageHasPositiveY[idx] = true;
         }
+
+        writtenY = mapped;
+        return true;
+    }
+
+    private int ImageHeightLocked(int idx, bool isFax) =>
+        isFax
+            ? Math.Max(0, _imageMaxY[idx] + 1)
+            : Math.Max(0, _imageFullHeight[idx] - _rowOffset[idx]);
+
+    private static void RotateLineLeft(ReadOnlySpan<int> source, Span<int> destination, int shift)
+    {
+        int width = source.Length;
+        shift %= width;
+        if (shift < 0)
+        {
+            shift += width;
+        }
+
+        if (shift == 0)
+        {
+            source.CopyTo(destination);
+            return;
+        }
+
+        source.Slice(shift).CopyTo(destination);
+        source.Slice(0, shift).CopyTo(destination.Slice(width - shift));
     }
 
     private void AppendTextLocked(int idx, ReadOnlySpan<char> incoming)
@@ -863,7 +1151,7 @@ internal sealed class Results : ISink
         int cap = Math.Max(currentCap, InitialFaxRowCapacity);
         while (cap <= y && cap < maxHeight)
         {
-            cap *= 2;
+            cap = cap > maxHeight / 2 ? maxHeight : cap * 2;
         }
 
         return Math.Min(cap, maxHeight);
@@ -871,6 +1159,22 @@ internal sealed class Results : ISink
 
     private static bool IsFax(Mode mode) =>
         mode is Mode.Fax60 or Mode.Fax90 or Mode.Fax120 or Mode.Fax240;
+
+    private static bool MatchesImageMode(Mode requestedMode, Mode activeMode)
+    {
+        if (activeMode == Mode.Auto)
+        {
+            return false;
+        }
+
+        return requestedMode switch
+        {
+            Mode.Auto => true,
+            Mode.FaxAuto => IsFax(activeMode),
+            Mode.SstvAuto => activeMode is >= Mode.Martin1 and <= Mode.PD290,
+            _ => activeMode == requestedMode
+        };
+    }
 
     // Priority hierarchy: CRC packet (4) > SSTV (3) > RTTY / BPSK / Fax (2) > CW (1).
     private static int GetPriorityTier(Mode mode) => mode switch

@@ -7,10 +7,13 @@ internal static class BridgeProtocol
 {
     internal const int HeaderSize = 48;
     internal const int MaxFrames = 4096;
+    internal const int MinRate = 8_000;
+    internal const int MaxRate = 384_000;
+    internal const int TvMinRate = 1_000_000;
+    internal const int TvMaxRate = 12_000_000;
+    internal const string TvDetector = "ATV";
 
     private const ushort Version = 2;
-    private const int MinRate = 8_000;
-    private const int MaxRate = 384_000;
     private const int DetectorSize = 8;
     private const byte MinAscii = 0x20;
     private const byte MaxAscii = 0x7E;
@@ -32,6 +35,22 @@ internal static class BridgeProtocol
 
         return "SuperDecoder.v2." + pid.ToString(CultureInfo.InvariantCulture);
     }
+
+    internal static string TvPipeName(int pid)
+    {
+        if (pid <= 0)
+            throw new ArgumentOutOfRangeException(nameof(pid), pid, "Process ID must be positive.");
+
+        return "SuperDecoder.v2." + pid.ToString(CultureInfo.InvariantCulture) + ".tv";
+    }
+
+    internal static bool IsTvDetector(string? detector) =>
+        string.Equals(detector, TvDetector, StringComparison.Ordinal);
+
+    internal static bool IsRateValid(int rate, string? detector) =>
+        IsTvDetector(detector)
+            ? rate is >= TvMinRate and <= TvMaxRate
+            : rate is >= MinRate and <= MaxRate;
 
     // Header layout: magic[4], version u16, header size u16, rate i32,
     // frames i32, frequency i64, sequence i64, drops i64, detector[8].
@@ -83,7 +102,7 @@ internal static class BridgeProtocol
         long drops = BinaryPrimitives.ReadInt64LittleEndian(source.Slice(32, 8));
         string detector = ReadDetector(source.Slice(40, DetectorSize));
 
-        if (rate is < MinRate or > MaxRate)
+        if (!IsRateValid(rate, detector))
             throw new InvalidDataException($"Frame rate {rate} Hz is out of range.");
         if (frames is < 1 or > MaxFrames)
             throw new InvalidDataException($"Frame count {frames} is out of range.");
@@ -99,8 +118,13 @@ internal static class BridgeProtocol
 
     private static void Validate(in FrameInfo info)
     {
-        if (info.Rate is < MinRate or > MaxRate)
-            throw new ArgumentOutOfRangeException(nameof(info), info.Rate, $"Rate must be between {MinRate} and {MaxRate} Hz.");
+        if (!IsRateValid(info.Rate, info.Detector))
+        {
+            string range = IsTvDetector(info.Detector)
+                ? $"Rate must be between {TvMinRate} and {TvMaxRate} Hz for {TvDetector}."
+                : $"Rate must be between {MinRate} and {MaxRate} Hz.";
+            throw new ArgumentOutOfRangeException(nameof(info), info.Rate, range);
+        }
         if (info.Frames is < 1 or > MaxFrames)
             throw new ArgumentOutOfRangeException(nameof(info), info.Frames, $"Frame count must be between 1 and {MaxFrames}.");
         if (info.Frequency < 0)

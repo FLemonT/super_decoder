@@ -127,15 +127,41 @@ try {
             & $dotnet publish (Join-Path $root 'src\SuperDecoder.csproj') -c Release -r $rid --self-contained true '-p:PublishSingleFile=false' -o $appDir
             Assert-ExitCode $LASTEXITCODE "Publish $rid"
 
-            foreach ($requiredAppFile in @('SuperDecoder.exe', 'SuperDecoder.dll', 'SuperDecoder.Dsp.dll', 'coreclr.dll')) {
+            foreach ($requiredAppFile in @(
+                'SuperDecoder.exe',
+                'SuperDecoder.dll',
+                'SuperDecoder.Dsp.dll',
+                'SuperDecoder.Ftx.dll',
+                'coreclr.dll',
+                'NOTICE.txt',
+                'licenses\ft8_lib-LICENSE.txt',
+                'licenses\ft8_lib-PATCHES.md',
+                'licenses\kissfft-BSD-3-Clause.txt'
+            )) {
                 Assert-File (Join-Path $appDir $requiredAppFile) ("Published {0} ({1})" -f $requiredAppFile, $rid)
             }
-            $nativeDll = Join-Path $root ".local\native\$rid\SuperDecoder.Dsp.dll"
-            Assert-File $nativeDll "Native DLL ($rid)"
-            $nativeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nativeDll).Hash
-            $publishedNativeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $appDir 'SuperDecoder.Dsp.dll')).Hash
-            if ($nativeHash -ne $publishedNativeHash) {
-                throw "Published SuperDecoder.Dsp.dll does not match the native build for $rid."
+            foreach ($nativeName in @('SuperDecoder.Dsp.dll', 'SuperDecoder.Ftx.dll')) {
+                $nativeDll = Join-Path $root ".local\native\$rid\$nativeName"
+                Assert-File $nativeDll "Native DLL $nativeName ($rid)"
+                $nativeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nativeDll).Hash
+                $publishedNativeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $appDir $nativeName)).Hash
+                if ($nativeHash -ne $publishedNativeHash) {
+                    throw "Published $nativeName does not match the native build for $rid."
+                }
+            }
+            $licenseChecks = @(
+                @{ Source = (Join-Path $root 'third_party\NOTICE.txt'); AppRel = 'NOTICE.txt' },
+                @{ Source = (Join-Path $root 'third_party\ft8_lib\LICENSE'); AppRel = 'licenses\ft8_lib-LICENSE.txt' },
+                @{ Source = (Join-Path $root 'third_party\ft8_lib\PATCHES.md'); AppRel = 'licenses\ft8_lib-PATCHES.md' },
+                @{ Source = (Join-Path $root 'third_party\ft8_lib\fft\BSD-3-Clause.txt'); AppRel = 'licenses\kissfft-BSD-3-Clause.txt' }
+            )
+            foreach ($lic in $licenseChecks) {
+                Assert-File $lic.Source ("License source ({0})" -f $lic.AppRel)
+                $srcHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $lic.Source).Hash
+                $pubHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $appDir $lic.AppRel)).Hash
+                if ($srcHash -ne $pubHash) {
+                    throw ("Published {0} does not match {1} for {2}." -f $lic.AppRel, $lic.Source, $rid)
+                }
             }
 
             Copy-Item -LiteralPath $installPs1 -Destination (Join-Path $stage 'Install.ps1')
@@ -218,7 +244,12 @@ try {
                 'App/SuperDecoder.exe',
                 'App/SuperDecoder.dll',
                 'App/SuperDecoder.Dsp.dll',
+                'App/SuperDecoder.Ftx.dll',
                 'App/coreclr.dll',
+                'App/NOTICE.txt',
+                'App/licenses/ft8_lib-LICENSE.txt',
+                'App/licenses/ft8_lib-PATCHES.md',
+                'App/licenses/kissfft-BSD-3-Clause.txt',
                 'App.sha256',
                 'Install.cmd',
                 'Install.ps1',

@@ -189,6 +189,7 @@ internal sealed class RttyDecoder : IDecoder
             }
             if (!track) continue;
             if (!FindNear(r.MarkHz,out double mf) || !FindNear(r.SpaceHz,out double sf)) continue;
+            if (mf>=sf || Math.Abs((sf-mf)-(r.SpaceHz-r.MarkHz))>30) continue;
 
             double dm=Math.Clamp((mf-r.MarkHz)*.5,-8,8);
             double ds=Math.Clamp((sf-r.SpaceHz)*.5,-8,8);

@@ -72,7 +72,17 @@ $zh = (Get-UICulture).Name -like 'zh*'
 $script:MarkerName = '.superdecoder-install'
 $script:MarkerText = 'SuperDecoder App v2'
 $script:ShortcutName = 'Super Decoder.lnk'
-$script:MandatoryAppFiles = @('SuperDecoder.exe', 'SuperDecoder.dll', 'SuperDecoder.Dsp.dll', 'coreclr.dll')
+$script:MandatoryAppFiles = @(
+    'SuperDecoder.exe',
+    'SuperDecoder.dll',
+    'SuperDecoder.Dsp.dll',
+    'SuperDecoder.Ftx.dll',
+    'coreclr.dll',
+    'NOTICE.txt',
+    'licenses/ft8_lib-LICENSE.txt',
+    'licenses/ft8_lib-PATCHES.md',
+    'licenses/kissfft-BSD-3-Clause.txt'
+)
 
 function Localize-Message {
     param([string]$en, [string]$cn)

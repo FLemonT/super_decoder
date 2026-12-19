@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>2.0.0</Version>
+    <Version>2.1.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <RuntimeIdentifiers>win-x64;win-x86;win-arm64</RuntimeIdentifiers>
   </PropertyGroup>
@@ -10,5 +10,15 @@
     <InternalsVisibleTo Include="Checks"/>
     <Content Include="../.local/native/$(RuntimeIdentifier)/SuperDecoder.Dsp.dll" Link="SuperDecoder.Dsp.dll"
              CopyToOutputDirectory="PreserveNewest" Condition="'$(RuntimeIdentifier)' != ''" />
+    <Content Include="../.local/native/$(RuntimeIdentifier)/SuperDecoder.Ftx.dll" Link="SuperDecoder.Ftx.dll"
+             CopyToOutputDirectory="PreserveNewest" Condition="'$(RuntimeIdentifier)' != ''" />
+    <Content Include="../third_party/NOTICE.txt" Link="NOTICE.txt"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../third_party/ft8_lib/LICENSE" Link="licenses/ft8_lib-LICENSE.txt"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../third_party/ft8_lib/PATCHES.md" Link="licenses/ft8_lib-PATCHES.md"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../third_party/ft8_lib/fft/BSD-3-Clause.txt" Link="licenses/kissfft-BSD-3-Clause.txt"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

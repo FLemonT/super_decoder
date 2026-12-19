@@ -12,6 +12,10 @@ internal sealed record Tuning
     public int HoldoverLines { get; init; } = 8; // 1..40
     public bool Headerless { get; init; } = true;
     public bool AntiTear { get; init; } = true;
+    public bool QuickCrop { get; init; } = true;
+    public bool ImmediateImage { get; init; } = true;
+    public bool TvFm { get; init; } = false;
+    public bool TvInvert { get; init; } = false;
     public int CwPitchHz { get; init; } // auto=0, 250..1400
     public int CwWpm { get; init; } // auto=0, 5..50
     public double CwSnrDb { get; init; } = 7; // 3..24
